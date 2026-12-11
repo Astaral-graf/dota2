@@ -1,5 +1,2 @@
-logs/*
-!logs/.keep
-__pycache__/
-*.pyc
 *.zip
+node_modules/

@@ -19,17 +19,18 @@
     },
     {
       "key": "dh_menu_key",
-      "text": "Клавиша меню в игре",
+      "text": "Клавиша меню в игре (ещё открывается зажатыми Ctrl+Alt и кнопкой «Меню» на экране)",
       "type": "combo",
       "items": [
-        "DEL",
         "INS",
+        "F8",
         "HOME",
         "END",
         "PGUP",
-        "PGDN"
+        "PGDN",
+        "DEL"
       ],
-      "default": "DEL"
+      "default": "INS"
     },
     {
       "key": "dh_trail",

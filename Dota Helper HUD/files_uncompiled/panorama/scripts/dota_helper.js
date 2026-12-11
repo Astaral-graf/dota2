@@ -8,13 +8,14 @@
 // последним, и считает секунды. Дополнительно он сверяет координаты с радиусом обзора
 // союзников и не записывает точку, которую союзники видеть не могли.
 
-var DH_VERSION = "3.0.0";
+var DH_VERSION = "3.1.0";
 
 // ===================== НАСТРОЙКИ ПО УМОЛЧАНИЮ =====================
-// В игре всё это меняется в меню: Delete (или кнопка DOTA HELPER слева).
+// В игре всё это меняется в меню: Insert, Ctrl+Alt (зажать) или кнопка «Меню» на экране.
 // Часть значений по умолчанию задаётся в Minify, в настройках мода (шестерёнка).
 var DH_DEFAULTS = {
-  menuKey: "DEL",
+  menuKey: "INS",
+  menuChord: true,             // Ctrl+Alt (зажать) тоже открывает меню
   sound: true,
   allMaps: false,              // таймеры и на нестандартных картах (кастомки)
   timers: {                    // секунды игровых часов; interval 0 = один раз
@@ -82,7 +83,9 @@ var DH = (function () {
   };
   var TRAILS = [["off", "Выкл"], ["comet", "Комета"], ["neon", "Неон"], ["ribbon", "Лента"], ["rainbow", "Радужная лента"],
     ["spring", "Пружинка"], ["ring", "Кольцо"], ["fairy", "Пыльца фей"], ["bubbles", "Пузыри"], ["snow", "Снег"], ["sparks", "Искры"]];
-  var KEYS = [["DEL", "Delete"], ["INS", "Insert"], ["HOME", "Home"], ["END", "End"], ["PGUP", "Page Up"], ["PGDN", "Page Down"]];
+  // [имя для bind в консоли, подпись, имя клавиши Panorama]
+  var KEYS = [["INS", "Insert", "key_insert"], ["F8", "F8", "key_f8"], ["HOME", "Home", "key_home"], ["END", "End", "key_end"],
+    ["PGUP", "Page Up", "key_pageup"], ["PGDN", "Page Down", "key_pagedown"], ["DEL", "Delete", "key_delete"]];
   var DEFAULT_BOUNDS = { minX: -8832, maxX: 8832, minY: -8320, maxY: 8320 };
   var MULTI = ["УБИЙСТВО", "ДВОЙНОЕ!", "ТРОЙНОЕ!", "УЛЬТРА!", "RAMPAGE!"];
   var CMD = "dota_helper_menu";
@@ -262,7 +265,7 @@ var DH = (function () {
   var mm = null;                     // {w,h} миникарты в единицах корня
   var calib = [];
   var menu = { open: false, tab: "home", win: null, content: null, tabs: {}, live: [], ctl: [], always: [], paint: [], sliders: [] };
-  var hotkey = { cmd: false, bind: false };
+  var hotkey = { cmd: false, bind: false, keys: {}, panel: false, global: false, chordT: 0, chordFired: false };
   var subs = [];
   var FX = { pts: [], dots: [], segs: [], chain: [], spring: null, ring: null, parts: [], rings: [], mouse: [false, false],
     down0: false, center: null, flashes: [], last: 0, lastCur: null, mode: "" };
@@ -502,7 +505,7 @@ var DH = (function () {
     { id: "toasts", name: "Оповещения", w: 340, h: 70 },
     { id: "watermark", name: "Водяной знак", w: 330, h: 32 },
     { id: "center", name: "Отсчёт по центру", w: 600, h: 150 },
-    { id: "gear", name: "Кнопка DH", w: 42, h: 42 }
+    { id: "gear", name: "Кнопка «Меню»", w: 130, h: 34 }
   ];
   var ELDEF = {};
   ELEMENTS.forEach(function (d) { ELDEF[d.id] = d; });
@@ -512,7 +515,7 @@ var DH = (function () {
     if (id === "missing") return S.enemies.list && !M.spectator;
     if (id === "toasts") return S.ui.toasts;
     if (id === "watermark") return S.ui.watermark;
-    if (id === "gear") return S.ui.gear && !S.ui.timers;
+    if (id === "gear") return S.ui.gear;
     return true;
   }
 
@@ -544,7 +547,8 @@ var DH = (function () {
   function elSize(id) { return sizeOf(L.el[id], ELDEF[id].w, ELDEF[id].h, (S.ui.size[id] || 100) / 100); }
 
   function defPos(id, rw, rh, w, h) {
-    if (id === "timers" || id === "gear") return [16, Math.round(rh * 0.27)];
+    if (id === "timers") return [16, Math.round(rh * 0.27)];
+    if (id === "gear") return [16, Math.max(0, Math.round(rh * 0.27) - h - 10)];
     if (id === "missing") {
       var t = L.el.timers;
       if (S.ui.timers && t && t.dhXY && t.dhWH) return [t.dhXY[0], t.dhXY[1] + t.dhWH[1] + 10];
@@ -726,14 +730,22 @@ var DH = (function () {
       color: "#ffffffdd", opacity: "0", marginTop: "-6px", textShadow: "0px 0px 6px 2.0 #000000" });
   }
 
+  // Кнопка «Меню»: всегда на экране (если не выключена), открывает и закрывает меню.
   function buildGear() {
-    L.gear = btn(elOuter("gear"), "DotaHelperGear", { width: "42px", height: "42px", borderRadius: "11px",
-      boxShadow: "#000000a0 0px 6px 18px 0px" }, toggleMenu, { hint: "" });
-    var g = lbl(L.gear, "DH", { fontSize: "14px", fontWeight: "black", horizontalAlign: "center", verticalAlign: "center" });
+    L.gear = btn(elOuter("gear"), "DotaHelperGear", { height: "34px", flowChildren: "right", borderRadius: "10px",
+      padding: "0px 7px 0px 6px", boxShadow: "#000000a0 0px 6px 18px 0px" }, toggleMenu, { hint: "" });
+    var m = mk("Panel", L.gear, "", { width: "22px", height: "22px", borderRadius: "6px", verticalAlign: "center", marginRight: "8px" });
+    lbl(m, "DH", { fontSize: "10px", fontWeight: "black", color: T.ink, horizontalAlign: "center", verticalAlign: "center" });
+    lbl(L.gear, "МЕНЮ", { fontSize: "13px", fontWeight: "bold", letterSpacing: "1px", color: T.text, verticalAlign: "center",
+      marginRight: "8px" });
+    L.gearKey = lbl(L.gear, "", { fontSize: "11px", fontWeight: "bold", color: T.sub, verticalAlign: "center",
+      padding: "2px 6px 2px 6px", borderRadius: "5px", border: "1px solid " + T.line2, backgroundColor: T.card2 });
     paint.push(function () {
       ss(L.gear, "backgroundColor", al(T.bg, S.ui.winOpacity / 100));
       ss(L.gear, "border", "1px solid " + al(acc(), 0.55));
-      ss(g, "color", acc());
+      ss(m, "backgroundColor", acc());
+      ss(m, "boxShadow", acc() + " 0px 0px 8px 0px");
+      txt(L.gearKey, keyName(S.menuKey));
     });
   }
 
@@ -1286,7 +1298,7 @@ var DH = (function () {
     updateWatermark(clock);
     elVis("toasts", S.ui.toasts && (clock !== null || edit.on));
     ss(L.toastDemo, "visibility", edit.on && !cards.length ? "visible" : "collapse");
-    elVis("gear", elShown("gear") && (clock !== null || menu.open || edit.on));
+    elVis("gear", elShown("gear"));
     elVis("center", true);
   }
 
@@ -1732,6 +1744,7 @@ var DH = (function () {
     var dt = FX.last ? Math.min(0.1, now - FX.last) : 0.016;
     FX.last = now;
     var cur = cursor();
+    chordStep(now);
     inputStep(now, cur);
     if (edit.on) editStep();
     trailStep(now, dt, cur);
@@ -2049,7 +2062,7 @@ var DH = (function () {
     });
   }
 
-  function footText() { return keyName(S.menuKey) + " — открыть и закрыть"; }
+  function footText() { return keyName(S.menuKey) + (S.menuChord ? " или Ctrl+Alt" : "") + " — открыть и закрыть"; }
   function setHint(t) { if (menu.hint) txt(menu.hint, t || "Наведи на настройку — здесь появится подсказка"); }
 
   function paintNav() {
@@ -2472,8 +2485,8 @@ var DH = (function () {
     bt(l, [["Переместить элементы", function () { setEdit(true, true); }, "accent", "DotaHelperEditBtn"],
       ["Сбросить", resetPositions, "ghost"]]);
     var h = group(b, "Подсказка");
-    para(h, "Меню: " + keyName(S.menuKey) + " или клик по заголовку окна таймеров. Если клавиша не срабатывает, в консоли Dota: bind \"" +
-      S.menuKey + "\" \"" + CMD + "\".");
+    para(h, "Меню открывается клавишей " + keyName(S.menuKey) + (S.menuChord ? ", зажатыми Ctrl+Alt" : "") +
+      ", кнопкой «Меню» на экране или кликом по заголовку окна таймеров. Клавишу можно сменить в разделе «Конфиг».");
   }
 
   function tabTimers(a, b) {
@@ -2588,8 +2601,8 @@ var DH = (function () {
     sl(m, "Размер", "ui.size.missing", 60, 150, 5, pct, "Масштаб окна пропавших врагов");
     var c = group(b, "Отсчёт по центру");
     sl(c, "Размер", "ui.size.center", 60, 150, 5, pct, "Масштаб больших цифр 3-2-1 и надписей");
-    var gr = group(b, "Кнопка DH", { path: "ui.gear" });
-    para(gr, "Маленькая кнопка меню. Видна, только когда окно таймеров выключено.");
+    var gr = group(b, "Кнопка «Меню»", { path: "ui.gear" });
+    para(gr, "Кнопка на экране: открывает и закрывает меню. Перетащить её можно в режиме «Расположение».");
     sl(gr, "Размер", "ui.size.gear", 60, 150, 5, pct, "Масштаб кнопки");
   }
 
@@ -2675,11 +2688,17 @@ var DH = (function () {
   }
 
   function tabConfig(a, b) {
-    var g = group(a, "Клавиша меню");
-    cb(g, "Открывать меню", "menuKey", KEYS, "Клавиша, которая открывает и закрывает это меню", 140);
-    kv(g, "Консольная команда", function () { return hotkey.cmd ? CMD : "не зарегистрирована"; });
-    kv(g, "Привязка клавиши", function () { return hotkey.bind ? "есть" : "нет, используй bind"; });
-    para(g, "Если клавиша не срабатывает, в консоли Dota: bind \"" + S.menuKey + "\" \"" + CMD + "\"");
+    var g = group(a, "Как открыть меню");
+    cb(g, "Клавиша", "menuKey", KEYS, "Клавиша, которая открывает и закрывает это меню", 140);
+    sw(g, "Ctrl + Alt (зажать)", "menuChord", "Зажми Ctrl и Alt на полсекунды, и меню откроется. Запасной способ, если клавиша не ловится");
+    sw(g, "Кнопка «Меню» на экране", "ui.gear", "Её можно перетащить: «Расположение» вверху меню");
+    kv(g, "Сработало", function () { var s = getShared(); return s.keyHow || "ещё ни разу"; });
+    kv(g, "Ловля клавиши", function () {
+      return (hotkey.global ? "глобально" : "") + (hotkey.global && hotkey.panel ? " + " : "") + (hotkey.panel ? "панель" : "") ||
+        "не удалось";
+    });
+    para(g, "Если клавиша не срабатывает, выбери другую или открывай меню кнопкой на экране и через Ctrl+Alt. Ещё можно один раз ввести в консоли Dota команду ниже: привязка сохранится.");
+    kv(g, "Команда", function () { return "bind \"" + S.menuKey + "\" \"" + CMD + "\""; });
     presetGroup(a);
     var i = group(b, "О моде");
     kv(i, "Версия", function () { return DH_VERSION; });
@@ -2697,15 +2716,56 @@ var DH = (function () {
   function loadDefaultsOnly() { var s = clone(DH_DEFAULTS); applyMinifyDefaults(s); return s; }
 
   // ---------------- клавиша меню ----------------
+  // Ловим клавишу сразу несколькими способами, хоть один да сработает:
+  //  1) $.RegisterKeyBind на своей панели, на HUD и в глобальном контексте (""): так ловят
+  //     клавиши другие моды интерфейса Dota и Deadlock;
+  //  2) консольная команда dota_helper_menu: Game.CreateCustomKeyBind (работает в кастомках)
+  //     или bind в консоли;
+  //  3) зажатые Ctrl+Alt (опрос GameUI.IsControlDown / IsAltDown).
+  // Одно нажатие может прийти по нескольким путям сразу: повтор в течение 0.3 с отбрасываем.
+  // Обработчик берёт toggleMenu из общего объекта, поэтому после перезагрузки HUD
+  // старые привязки открывают меню нового экземпляра.
+  function keyCode(k) { for (var i = 0; i < KEYS.length; i++) if (KEYS[i][0] === k) return KEYS[i][2]; return null; }
+
+  function menuKeyPressed(k, how) {
+    var s = getShared();
+    if (k && s.menuKey !== k) return;
+    var t = Date.now();
+    if (s.lastKeyAt && t - s.lastKeyAt < 300) return;
+    s.lastKeyAt = t;
+    s.keyHow = how;
+    if (s.toggleMenu) s.toggleMenu();
+  }
+  function keyHandler(k, how) {
+    return function () { try { menuKeyPressed(k, how); } catch (e) { $.Msg("[DotaHelper] меню: " + e); } };
+  }
+
+  // Panorama не умеет снимать привязку, поэтому каждая клавиша привязывается один раз,
+  // а обработчик срабатывает, только пока она выбрана в настройках.
+  function bindPanoramaKey(k) {
+    var code = keyCode(k);
+    if (!code || hotkey.keys[k]) return;
+    hotkey.keys[k] = true;
+    var name = keyName(k);
+    try { $.RegisterKeyBind(ctx, code, keyHandler(k, name)); hotkey.panel = true; }
+    catch (e) { logErr("RegisterKeyBind " + code + " (панель)", e); }
+    if (hud && hud !== ctx) {
+      try { $.RegisterKeyBind(hud, code, keyHandler(k, name)); hotkey.panel = true; }
+      catch (e) { logErr("RegisterKeyBind " + code + " (HUD)", e); }
+    }
+    try { $.RegisterKeyBind("", code, keyHandler(k, name)); hotkey.global = true; }
+    catch (e) { logErr("RegisterKeyBind " + code + " (глобально)", e); }
+  }
+
   function registerHotkey() {
     shared.toggleMenu = toggleMenu;
+    shared.menuKey = S.menuKey;
+    bindPanoramaKey(S.menuKey);
     if (!hotkey.cmd) {
       if (shared.cmdRegistered) hotkey.cmd = true;
       else {
         try {
-          Game.AddCommand(CMD, function () {
-            try { var s = getShared(); if (s.toggleMenu) s.toggleMenu(); } catch (e) { $.Msg("[DotaHelper] меню: " + e); }
-          }, "Dota Helper: открыть или закрыть меню", 0);
+          Game.AddCommand(CMD, keyHandler(null, "консоль"), "Dota Helper: открыть или закрыть меню", 0);
           shared.cmdRegistered = true;
           hotkey.cmd = true;
         } catch (e) { logErr("AddCommand", e); }
@@ -2715,6 +2775,14 @@ var DH = (function () {
       try { Game.CreateCustomKeyBind(S.menuKey, CMD); hotkey.bind = true; hotkey.boundKey = S.menuKey; }
       catch (e) { hotkey.bind = false; logErr("CreateCustomKeyBind", e); }
     }
+  }
+
+  // Ctrl+Alt: зажать на 0.3 с, срабатывает один раз за нажатие.
+  function chordStep(now) {
+    var on = S.menuChord && !!safe(function () { return GameUI.IsControlDown() && GameUI.IsAltDown(); }, false);
+    if (!on) { hotkey.chordT = 0; hotkey.chordFired = false; return; }
+    if (!hotkey.chordT) hotkey.chordT = now;
+    if (!hotkey.chordFired && now - hotkey.chordT >= 0.3) { hotkey.chordFired = true; menuKeyPressed(null, "Ctrl+Alt"); }
   }
 
   // ---------------- главный цикл ----------------
@@ -2772,8 +2840,9 @@ var DH = (function () {
     subscribe("dota_roshan_kill", function () { roshanKilled(M.clock, false); });
     subscribe("dota_miniboss_kill", function () { tormentorKilled(M.clock); });
     updateGeometry();
-    $.Msg("[DotaHelper] загружен v" + DH_VERSION + " · команда " + CMD + ": " + (hotkey.cmd ? "да" : "нет") +
-      " · клавиша " + S.menuKey + ": " + (hotkey.bind ? "да" : "нет") + " · настройки Minify: " + (minifyLoaded ? "да" : "нет"));
+    $.Msg("[DotaHelper] загружен v" + DH_VERSION + " · клавиша " + keyName(S.menuKey) + ": " +
+      (hotkey.global ? "глобально" : (hotkey.panel ? "панель" : "нет")) + " · команда " + CMD + ": " + (hotkey.cmd ? "да" : "нет") +
+      " · Ctrl+Alt: " + (S.menuChord ? "да" : "нет") + " · настройки Minify: " + (minifyLoaded ? "да" : "нет"));
     loop();
     fxLoop();
   }
@@ -2788,7 +2857,7 @@ var DH = (function () {
     _match: function () { return M; }, _menu: function () { return menu; }, _fx: function () { return FX; },
     _toggleMenu: toggleMenu, _bounds: function () { return MAPB; }, _minimap: function () { return mm; },
     _hotkey: function () { return hotkey; }, _edit: function () { return edit; }, _drag: function () { return drag; },
-    _el: function () { return L.el; }, _applyPreset: applyPreset, _rootSize: rootSize
+    _el: function () { return L.el; }, _applyPreset: applyPreset, _rootSize: rootSize, _shared: function () { return shared; }
   };
 })();
 

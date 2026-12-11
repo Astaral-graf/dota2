@@ -1,6 +1,6 @@
 <!-- lang:ru -->
 
-Помощник прямо в HUD матча. **Delete** (или клик по заголовку окна таймеров) открывает меню в стиле чит-меню: разделы слева, подсказка к каждой настройке при наведении.
+Помощник прямо в HUD матча. Меню в стиле чит-меню открывают **Insert**, зажатые **Ctrl+Alt** или кнопка **«Меню»** на экране. Разделы слева, подсказка к каждой настройке при наведении.
 
 - Руны: карточка за 10 с, большой отсчёт 3-2-1, вспышка по краям. Отвод и стак только у своей линии или в своём лесу. Рошан, Аегис, Торментор.
 - Последнее место врагов на миникарте: серая иконка и секундомер. Только то, что ты уже видел.
@@ -14,7 +14,7 @@
 
 <!-- lang:en -->
 
-In-match helper drawn by the Dota HUD itself. **Delete** (or a click on the timers window header) opens a cheat-style menu: sections on the left, a hint for every setting on hover.
+In-match helper drawn by the Dota HUD itself. **Insert**, holding **Ctrl+Alt** or the on-screen **Menu** button opens a cheat-style menu: sections on the left, a hint for every setting on hover.
 
 - Runes: card 10 s ahead, big 3-2-1 countdown, screen-edge flash. Pull and stack only near your safe lane or jungle. Roshan, Aegis, Tormentor.
 - Enemy last-seen positions on the minimap: faded icon with a timer. Only what you have already seen.

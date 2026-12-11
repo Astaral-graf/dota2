@@ -62,6 +62,7 @@ function dollar(ctxPanel) {
       "#DOTA_Tooltip_ability_item_black_king_bar": "Black King Bar" })[s] || s,
     BImageFileExists: () => true,
     DispatchEvent: (name) => dispatched.push(name),
+    RegisterKeyBind: (p, key, fn) => panoramaKeys.push({ p, key, fn }),
   };
 }
 
@@ -70,6 +71,8 @@ let clock = -20, gameState = 8, paused = false, dayTime = true;
 let localTeam = 2;
 const cursor = [-1, -1];
 const mouse = [false, false];
+const mods = { ctrl: false, alt: false };
+const panoramaKeys = [];
 const me = { kills: 0, deaths: 0, level: 1, lh: 0, abilityPoints: 0, respawn: 0, buyback: true };
 const respawnByPid = {};
 let heroListHidesDormant = false;
@@ -149,6 +152,8 @@ function makeSandbox(ctxPanel) {
       CustomUIConfig: () => sharedUI,
       GetCursorPosition: () => cursor.slice(),
       IsMouseDown: (b) => mouse[b],
+      IsControlDown: () => mods.ctrl,
+      IsAltDown: () => mods.alt,
     },
     Players: {
       GetLocalPlayer: () => 0,
@@ -223,6 +228,9 @@ assert.strictEqual(S().fx.trail, "neon", "трейл из настроек Minif
 assert.strictEqual(S().timers.bounty.lead, 12, "упреждение рун из настроек Minify");
 assert.ok(typeof commands.dota_helper_menu === "function", "консольная команда зарегистрирована");
 assert.deepStrictEqual(keybinds[0], ["DEL", "dota_helper_menu"], "клавиша Delete привязана");
+const keyFns = (code) => panoramaKeys.filter(k => k.key === code);
+assert.ok(keyFns("key_delete").some(k => k.p === "") && keyFns("key_delete").some(k => k.p && k.p.id),
+  "RegisterKeyBind: глобально и на панели: " + panoramaKeys.map(k => k.key + "@" + (k.p === "" ? "''" : k.p.id)).join(", "));
 assert.ok(msgs[0].indexOf("[DotaHelper] загружен") === 0, "сообщение о загрузке: " + msgs[0]);
 
 // руны и большой отсчёт
@@ -381,9 +389,42 @@ for (let i = 0; i < 9; i++) gameSubs.dota_miniboss_kill({});
 stepOnce();
 assert.ok(DH._cards().filter(c => !c.leaving).length <= S().ui.toastMax, "карточек не больше " + S().ui.toastMax);
 
+// ---------------- как открыть меню ----------------
+const labelsIn = (r) => allPanels.filter(p => p.valid && p.type === "Label" && isInside(p, r)).map(p => p.text).join("\n");
+const byId = (id) => hud.FindChildTraverse(id);
+const menuWin = hud.FindChildTraverse("DotaHelperMenu");
+// клавиша через RegisterKeyBind: одно нажатие приходит по нескольким путям, меню переключается один раз
+keyFns("key_delete").forEach(k => k.fn("keyboard", 1, k.p));
+runWall(0.1);
+assert.ok(DH._menu().open, "Delete (RegisterKeyBind) открыл меню");
+assert.strictEqual(DH._shared().keyHow, "Delete", "запомнено, что сработала клавиша");
+runWall(0.4);
+keyFns("key_delete")[0].fn("keyboard", 1, keyFns("key_delete")[0].p);
+runWall(0.1);
+assert.ok(!DH._menu().open, "второе нажатие закрыло меню");
+// Ctrl+Alt: зажать на 0.3 с
+runWall(0.4);
+mods.ctrl = true; mods.alt = true;
+runWall(0.2);
+assert.ok(!DH._menu().open, "Ctrl+Alt меньше 0.3 с не открывает меню");
+runWall(0.2);
+assert.ok(DH._menu().open && DH._shared().keyHow === "Ctrl+Alt", "Ctrl+Alt открыл меню");
+runWall(1);
+assert.ok(DH._menu().open, "удержание Ctrl+Alt не переключает меню повторно");
+mods.ctrl = false; mods.alt = false;
+runWall(0.1);
+// кнопка «Меню» на экране
+const gearOuter = DH._el().gear;
+assert.ok(gearOuter.dhVis, "кнопка «Меню» видна, даже когда окно таймеров включено");
+assert.ok(labelsIn(gearOuter).indexOf("МЕНЮ") >= 0 && labelsIn(gearOuter).indexOf("Delete") >= 0, "на кнопке подпись и клавиша: " + labelsIn(gearOuter));
+assert.ok(posOf(gearOuter)[1] < posOf(el.timers)[1], "кнопка над окном таймеров");
+byId("DotaHelperGear").events.onactivate();
+runWall(0.1);
+assert.ok(!DH._menu().open, "кнопка «Меню» закрыла меню");
+runWall(0.4);
+
 // ---------------- меню ----------------
 commands.dota_helper_menu();
-const menuWin = hud.FindChildTraverse("DotaHelperMenu");
 runWall(0.1);
 assert.ok(DH._menu().open && menuWin.style.visibility === "visible" && menuWin.style.opacity === "1", "меню открылось по команде");
 const [mx0, my0] = posOf(menuWin);
@@ -397,8 +438,6 @@ for (const tab of TABS) {
   assert.ok(descendants(content()) > 15, "вкладка " + tab + " заполнена: " + descendants(content()));
   assert.strictEqual(DH._menu().tab, tab);
 }
-const labelsIn = (r) => allPanels.filter(p => p.valid && p.type === "Label" && isInside(p, r)).map(p => p.text).join("\n");
-const byId = (id) => hud.FindChildTraverse(id);
 
 // подсказка внизу меню при наведении
 hud.FindChildTraverse("DotaHelperTab_cursor").events.onactivate();
@@ -466,6 +505,11 @@ hud.FindChildTraverse("DotaHelperTab_config").events.onactivate();
 byId("DHc_menuKey").events.onactivate();
 byId("DHopt_INS").events.onactivate();
 assert.deepStrictEqual(keybinds[keybinds.length - 1], ["INS", "dota_helper_menu"], "клавиша меню сменилась");
+assert.ok(keyFns("key_insert").some(k => k.p === ""), "Insert привязан через RegisterKeyBind");
+runWall(0.4);
+keyFns("key_delete").forEach(k => k.fn("keyboard", 1, k.p));
+assert.ok(DH._menu().open, "старая клавиша Delete больше не закрывает меню");
+assert.ok(labelsIn(DH._el().gear).indexOf("Insert") >= 0, "на кнопке «Меню» новая клавиша");
 
 // пресеты
 byId("DotaHelperPreset_min").events.onactivate();
