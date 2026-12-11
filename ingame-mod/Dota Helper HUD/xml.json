@@ -3,6 +3,22 @@
     {
       "action": "add_script",
       "src": "s2r://panorama/scripts/dota_helper.vjs"
+    },
+    {
+      "action": "insert_before",
+      "selector": "DOTAHUDItemBuild#ItemBuild",
+      "xml": "<Label id='DotaHelperDefaults' style='visibility: collapse;' text='trail=<&dh_trail>;runelead=<&dh_rune_lead>;lastseen=<&dh_last_seen>;accept=<&dh_auto_accept>;acceptdelay=<&dh_auto_accept_delay>;key=<&dh_menu_key>' />"
+    }
+  ],
+  "panorama/layout/popups/popup_accept_match.xml": [
+    {
+      "action": "add_script",
+      "src": "s2r://panorama/scripts/popups/dota_helper_accept.vjs"
+    },
+    {
+      "action": "add_child",
+      "selector": "PopupAcceptMatch",
+      "xml": "<Label id='DotaHelperAcceptCfg' style='visibility: collapse;' text='on=<&dh_auto_accept>;delay=<&dh_auto_accept_delay>' />"
     }
   ]
 }

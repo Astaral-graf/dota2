@@ -1,4 +1,50 @@
 {
   "visual": true,
-  "order": 10
+  "order": 10,
+  "settings": [
+    {
+      "key": "dh_auto_accept",
+      "text": "Авто-принятие матча",
+      "type": "checkbox",
+      "default": true
+    },
+    {
+      "key": "dh_auto_accept_delay",
+      "text": "Задержка авто-принятия, секунд (0 = сразу)",
+      "type": "slider",
+      "min": 0,
+      "max": 30,
+      "step": 1,
+      "default": 3
+    },
+    {
+      "key": "dh_menu_key",
+      "text": "Клавиша меню в игре",
+      "type": "combo",
+      "items": ["DEL", "INS", "HOME", "END", "PGUP", "PGDN"],
+      "default": "DEL"
+    },
+    {
+      "key": "dh_trail",
+      "text": "Трейл мыши (off, comet, neon, rainbow, sparks)",
+      "type": "combo",
+      "items": ["comet", "neon", "rainbow", "sparks", "off"],
+      "default": "comet"
+    },
+    {
+      "key": "dh_rune_lead",
+      "text": "За сколько секунд предупреждать о руне",
+      "type": "slider",
+      "min": 0,
+      "max": 60,
+      "step": 1,
+      "default": 10
+    },
+    {
+      "key": "dh_last_seen",
+      "text": "Последнее место врагов на миникарте",
+      "type": "checkbox",
+      "default": true
+    }
+  ]
 }
