@@ -1,5 +1,6 @@
 "use strict";
-// Dota Helper HUD v2: меню на Delete, таймеры, эффекты, последнее место врагов на миникарте.
+// Dota Helper HUD v3: меню в стиле чит-меню на Delete, таймеры, оповещения, окна, которые
+// можно перетаскивать мышью, трейлы курсора, последнее место врагов на миникарте.
 //
 // Что скрипт НЕ делает: не нажимает клавиши, не отдаёт приказы, не читает память игры.
 // Про врагов он знает только то, что игра уже показала тебе на экране: пока враг в тумане,
@@ -7,7 +8,7 @@
 // последним, и считает секунды. Дополнительно он сверяет координаты с радиусом обзора
 // союзников и не записывает точку, которую союзники видеть не могли.
 
-var DH_VERSION = "2.0.0";
+var DH_VERSION = "3.0.0";
 
 // ===================== НАСТРОЙКИ ПО УМОЛЧАНИЮ =====================
 // В игре всё это меняется в меню: Delete (или кнопка DOTA HELPER слева).
@@ -29,11 +30,17 @@ var DH_DEFAULTS = {
   },
   roshan: { on: true, min: 480, max: 660, aegis: 300, tormentor: 600 },
   fx: {
-    trail: "comet", trailLen: 18, trailSize: 14, trailColor: "#4fc3f7",
+    trail: "ribbon", trailLen: 18, trailSize: 12, trailColor: "#5b8cff", trailRainbow: false, trailGlow: true,
     ripples: true, edgeFlash: true, bigCountdown: true,
     killFx: true, deathFx: true, levelFx: true
   },
-  ui: { panel: true, panelRows: 6, panelTop: 30, cardsSide: "right", cardsTop: 17, gearButton: true },
+  ui: {
+    accent: "#5b8cff", menuOpacity: 97, menuScale: 100, winOpacity: 92, snap: true,
+    timers: true, timersRows: 6, timerBars: true, toasts: true, toastMax: 5, watermark: true, gear: true,
+    // позиции в долях экрана; null — место по умолчанию
+    pos: { menu: null, timers: null, missing: null, toasts: null, watermark: null, center: null, gear: null },
+    size: { timers: 100, missing: 100, toasts: 100, watermark: 100, center: 100, gear: 100 }
+  },
   hero: {
     lowHp: 30, ult: true, items: true, itemMinCd: 25, midas: true,
     tp: true, tpEvery: 60, skillPoints: true, death: true, lhGoal: 50
@@ -73,11 +80,9 @@ var DH = (function () {
     rune: "ui.npe_objective_given", pull: "Tutorial.TaskProgress", roshan: "General.PingAttack",
     soft: "ui_team_select_pick_team", now: "General.PingAttack", click: "General.ButtonClick"
   };
-  var TRAILS = [["off", "Выкл"], ["comet", "Комета"], ["neon", "Неон"], ["rainbow", "Радуга"], ["sparks", "Искры"]];
-  var COLORS = ["#4fc3f7", "#ff4081", "#ffd54f", "#69f0ae", "#b388ff", "#ff6e40", "#ffffff"];
+  var TRAILS = [["off", "Выкл"], ["comet", "Комета"], ["neon", "Неон"], ["ribbon", "Лента"], ["rainbow", "Радужная лента"],
+    ["spring", "Пружинка"], ["ring", "Кольцо"], ["fairy", "Пыльца фей"], ["bubbles", "Пузыри"], ["snow", "Снег"], ["sparks", "Искры"]];
   var KEYS = [["DEL", "Delete"], ["INS", "Insert"], ["HOME", "Home"], ["END", "End"], ["PGUP", "Page Up"], ["PGDN", "Page Down"]];
-  var TABS = [["timers", "Таймеры"], ["visual", "Эффекты"], ["enemies", "Враги и карта"], ["hero", "Герой"],
-    ["match", "Матч"], ["accept", "Авто-принятие"], ["about", "О моде"]];
   var DEFAULT_BOUNDS = { minX: -8832, maxX: 8832, minY: -8320, maxY: 8320 };
   var MULTI = ["УБИЙСТВО", "ДВОЙНОЕ!", "ТРОЙНОЕ!", "УЛЬТРА!", "RAMPAGE!"];
   var CMD = "dota_helper_menu";
@@ -256,11 +261,11 @@ var DH = (function () {
   var boundsTries = 0, boundsAt = -999;
   var mm = null;                     // {w,h} миникарты в единицах корня
   var calib = [];
-  var menu = { open: false, tab: "timers", win: null, content: null, tabs: {}, live: [] };
+  var menu = { open: false, tab: "home", win: null, content: null, tabs: {}, live: [], ctl: [], always: [], paint: [], sliders: [] };
   var hotkey = { cmd: false, bind: false };
   var subs = [];
-  var FX = { pts: [], dots: [], sparks: [], rings: [], mouse: [false, false], center: null,
-    flashes: [], last: 0, lastCur: null, neon: false };
+  var FX = { pts: [], dots: [], segs: [], chain: [], spring: null, ring: null, parts: [], rings: [], mouse: [false, false],
+    down0: false, center: null, flashes: [], last: 0, lastCur: null, mode: "" };
 
   function newHeroState() {
     return { kills: null, deaths: null, level: null, ult: {}, items: {}, tpMissingSince: null, tpWarnAt: -999,
@@ -384,34 +389,97 @@ var DH = (function () {
     E = {};
   }
 
-  // ---------------- построение интерфейса ----------------
+  // ---------------- тема ----------------
+  // Тёмная тема в духе чит-меню: почти чёрные карточки, тонкие рамки, один акцентный цвет.
+  var T = {
+    bg: "#0b0d12", side: "#08090d", card: "#10131a", card2: "#161a23", line: "#1b2029", line2: "#262c38",
+    text: "#e8ecf4", sub: "#8a93a6", dim: "#5b6375", off: "#2a303c", ink: "#0a0c10", red: "#ff5468", green: "#3ddc97"
+  };
+  var NOSHADOW = "#00000000 0px 0px 0px 0px";
+  function acc() { return S.ui.accent; }
+  function al(hex, a) { return String(hex).substr(0, 7) + hex2(clamp(a, 0, 1) * 255); }
+  var paint = [];                    // перекраска постоянных элементов (акцент, прозрачность)
+  var sink = paint;                  // куда новые элементы кладут свою функцию перекраски
+  function repaint() { paint.forEach(function (f) { try { f(); } catch (e) { logErr("тема", e); } }); }
+
+  // ---------------- примитивы ----------------
   function apply(p, style) { for (var k in style) p.style[k] = style[k]; return p; }
   function ss(p, k, v) {
     if (!p.dhs) p.dhs = {};
     if (p.dhs[k] !== v) { p.dhs[k] = v; p.style[k] = v; }
   }
+  function txt(l, t) { if (l.text !== t) l.text = t; }
   function mk(type, parent, id, style) {
     var p = $.CreatePanel(type, parent, id || "");
     p.hittest = false;
     return apply(p, style || {});
   }
   function lbl(parent, text, style) { var l = mk("Label", parent, "", style); l.text = text; return l; }
+  function on(p, ev, fn) { p.SetPanelEvent(ev, function () { try { fn(p); } catch (e) { logErr(ev, e); } }); }
+  function clearKids(p) {
+    if (has(p, "RemoveAndDeleteChildren")) p.RemoveAndDeleteChildren();
+    else if (has(p, "Children")) p.Children().forEach(function (c) { c.DeleteAsync(0); });
+  }
+  function spacer(parent) { return mk("Panel", parent, "", { width: "fill-parent-flow(1.0)", height: "1px" }); }
 
-  function btn(parent, id, text, fn, style, lstyle) {
+  var hintCur = "";                  // подсказка строки, которую сейчас строим
+  // Кнопка: подсветка при наведении, звук клика, подсказка внизу меню.
+  // opt: hint (текст подсказки), nohover (без подсветки), silent (без звука), hover(b, over).
+  function btn(parent, id, style, fn, opt) {
+    opt = opt || {};
     var b = $.CreatePanel("Button", parent, id || "");
     b.hittest = true;
-    apply(b, { backgroundColor: "#262c38", borderRadius: "4px", padding: "4px 10px", marginRight: "6px", verticalAlign: "center" });
     apply(b, style || {});
-    var l = mk("Label", b, "", { fontSize: "15px", color: "#e8ecf3", horizontalAlign: "center", verticalAlign: "center", textAlign: "center" });
-    apply(l, lstyle || {});
-    l.text = text;
-    b.dhLabel = l;
-    b.SetPanelEvent("onactivate", function () {
-      sound("click");
-      try { fn(b); } catch (e) { logErr("кнопка", e); }
+    var tip = opt.hint !== undefined ? opt.hint : hintCur;
+    on(b, "onmouseover", function () {
+      if (!opt.nohover) b.style.brightness = "1.3";
+      if (tip) setHint(tip);
+      if (opt.hover) opt.hover(b, true);
     });
-    b.SetPanelEvent("onmouseover", function () { b.style.brightness = "1.5"; });
-    b.SetPanelEvent("onmouseout", function () { b.style.brightness = "1"; });
+    on(b, "onmouseout", function () {
+      if (!opt.nohover) b.style.brightness = "1";
+      if (opt.hover) opt.hover(b, false);
+    });
+    if (fn) on(b, "onactivate", function () { if (!opt.silent) sound("click"); fn(b); });
+    return b;
+  }
+
+  // стрелка из двух сторон рамки: без символов шрифта, рисуется везде
+  function chevron(parent, dir, color, size) {
+    var s = size || 6;
+    return mk("Panel", parent, "", {
+      width: s + "px", height: s + "px", borderTop: "2px solid " + color, borderRight: "2px solid " + color,
+      verticalAlign: "center", transform: "rotateZ(" + ({ down: 135, up: -45, left: -135, right: 45 })[dir] + "deg)"
+    });
+  }
+  function cross(parent, color) {
+    [45, -45].forEach(function (a) {
+      mk("Panel", parent, "", { width: "14px", height: "2px", borderRadius: "1px", backgroundColor: color,
+        horizontalAlign: "center", verticalAlign: "center", transform: "rotateZ(" + a + "deg)" });
+    });
+  }
+
+  // Кнопка-«пилюля». kind: accent | danger | ghost.
+  function pill(parent, text, fn, kind, id, style) {
+    kind = kind || "ghost";
+    var b = btn(parent, id, apply({ height: "30px", padding: "0px 14px", borderRadius: "8px", marginRight: "8px",
+      verticalAlign: "center" }, {}), fn);
+    apply(b, style || {});
+    var l = lbl(b, text, { fontSize: "13px", verticalAlign: "center", horizontalAlign: "center" });
+    b.dhLabel = l;
+    var f = function () {
+      if (kind === "accent") {
+        ss(b, "backgroundColor", acc()); ss(b, "border", "1px solid " + acc());
+        ss(b, "boxShadow", al(acc(), 0.35) + " 0px 0px 12px 0px");
+        ss(l, "color", T.ink); ss(l, "fontWeight", "bold");
+      } else if (kind === "danger") {
+        ss(b, "backgroundColor", al(T.red, 0.1)); ss(b, "border", "1px solid " + al(T.red, 0.4)); ss(l, "color", "#ff8b98");
+      } else {
+        ss(b, "backgroundColor", T.card2); ss(b, "border", "1px solid " + T.line2); ss(l, "color", T.text);
+      }
+    };
+    f();
+    sink.push(f);
     return b;
   }
 
@@ -425,10 +493,92 @@ var DH = (function () {
     return top;
   }
 
+  // ---------------- элементы на экране ----------------
+  // Каждый элемент лежит во внешней панели с position (её двигаем мышью), внутри панель
+  // с ui-scale (размер). Позиция хранится в долях экрана, поэтому переживает смену разрешения.
+  var ELEMENTS = [
+    { id: "timers", name: "Таймеры", w: 270, h: 260 },
+    { id: "missing", name: "Пропавшие враги", w: 250, h: 170 },
+    { id: "toasts", name: "Оповещения", w: 340, h: 70 },
+    { id: "watermark", name: "Водяной знак", w: 330, h: 32 },
+    { id: "center", name: "Отсчёт по центру", w: 600, h: 150 },
+    { id: "gear", name: "Кнопка DH", w: 42, h: 42 }
+  ];
+  var ELDEF = {};
+  ELEMENTS.forEach(function (d) { ELDEF[d.id] = d; });
+
+  function elShown(id) {
+    if (id === "timers") return S.ui.timers;
+    if (id === "missing") return S.enemies.list && !M.spectator;
+    if (id === "toasts") return S.ui.toasts;
+    if (id === "watermark") return S.ui.watermark;
+    if (id === "gear") return S.ui.gear && !S.ui.timers;
+    return true;
+  }
+
+  function elOuter(id) {
+    var o = mk("Panel", root, "DotaHelperEl_" + id, { width: "fit-children", height: "fit-children" });
+    o.dhIn = mk("Panel", o, "", { width: "fit-children", height: "fit-children" });
+    L.el[id] = o;
+    return o.dhIn;
+  }
+  function elVis(id, v) {
+    var o = L.el[id];
+    o.dhVis = !!v;
+    ss(o, "visibility", v ? "visible" : "collapse");
+  }
+
+  function rootSize() {
+    var w = root ? root.actuallayoutwidth : 0, h = root ? root.actuallayoutheight : 0;
+    if (!(w > 0) || !(h > 0)) {
+      w = safe(function () { return Game.GetScreenWidth(); }, 1920) || 1920;
+      h = safe(function () { return Game.GetScreenHeight(); }, 1080) || 1080;
+    }
+    return [w / G.sx, h / G.sy];
+  }
+  function sizeOf(p, w0, h0, k) {
+    var w = p.actuallayoutwidth, h = p.actuallayoutheight;
+    if (w > 0 && h > 0) return [w / G.sx, h / G.sy];
+    return [w0 * k, h0 * k];
+  }
+  function elSize(id) { return sizeOf(L.el[id], ELDEF[id].w, ELDEF[id].h, (S.ui.size[id] || 100) / 100); }
+
+  function defPos(id, rw, rh, w, h) {
+    if (id === "timers" || id === "gear") return [16, Math.round(rh * 0.27)];
+    if (id === "missing") {
+      var t = L.el.timers;
+      if (S.ui.timers && t && t.dhXY && t.dhWH) return [t.dhXY[0], t.dhXY[1] + t.dhWH[1] + 10];
+      return [16, Math.round(rh * 0.27)];
+    }
+    if (id === "toasts") return [rw - w - 24, Math.round(rh * 0.15)];
+    if (id === "watermark") return [rw - w - 16, 60];
+    return [(rw - w) / 2, Math.round(rh * 0.2)];
+  }
+
+  function fitXY(x, y, sz, rs) {
+    return [clamp(x, 0, Math.max(0, rs[0] - sz[0])), clamp(y, 0, Math.max(0, rs[1] - sz[1]))];
+  }
+  function placeEl(id) {
+    var p = L.el[id];
+    if (!p) return null;
+    var rs = rootSize(), sz = elSize(id), sp = S.ui.pos[id];
+    var xy = sp && sp.length === 2 ? [sp[0] * rs[0], sp[1] * rs[1]] : defPos(id, rs[0], rs[1], sz[0], sz[1]);
+    xy = fitXY(xy[0], xy[1], sz, rs);
+    ss(p, "position", xy[0].toFixed(1) + "px " + xy[1].toFixed(1) + "px 0px");
+    p.dhXY = xy;
+    p.dhWH = sz;
+    return xy;
+  }
+  function placeAll() { if (root) ELEMENTS.forEach(function (d) { placeEl(d.id); }); }
+
+  // ---------------- построение ----------------
   function build() {
     hud = findHud();
     var old = hud.FindChildTraverse("DotaHelperRoot");
     if (old) old.DeleteAsync(0);
+    paint = [];
+    sink = paint;
+    L.el = {};
 
     root = mk("Panel", hud, "DotaHelperRoot", { width: "100%", height: "100%", zIndex: "50" });
     root.hittestchildren = true;
@@ -448,109 +598,216 @@ var DH = (function () {
       return e;
     });
 
-    L.center = mk("Label", root, "DotaHelperCenter", {
-      horizontalAlign: "center", verticalAlign: "top", marginTop: "22%", fontSize: "110px", fontWeight: "bold",
-      color: "#ffffff", textAlign: "center", opacity: "0", textShadow: "0px 0px 12px 3.0 #000000"
-    });
-
     L.mm = mk("Panel", root, "DotaHelperMinimap", { width: "10px", height: "10px" });
     L.mm.hittestchildren = false;
 
-    L.cards = mk("Panel", root, "DotaHelperCards", { width: "360px", height: "fit-children", flowChildren: "down" });
-    L.cards.hittestchildren = false;
+    // затемнение в режиме расположения: под окнами, ловит клики мимо окон
+    L.editDim = btn(root, "DotaHelperEditDim", { width: "100%", height: "100%", backgroundColor: "#04060a99", visibility: "collapse" },
+      function () { if (drag && drag.kind === "el") endDrag(); }, { nohover: true, silent: true, hint: "" });
 
-    buildPanel();
-
-    L.gear = btn(root, "DotaHelperGear", "DH", toggleMenu, {
-      horizontalAlign: "left", marginLeft: "16px", backgroundColor: "#0e1116dd", border: "1px solid #3a4150",
-      padding: "4px 8px"
-    }, { fontSize: "14px", fontWeight: "bold", color: "#4fc3f7" });
-
+    buildCenter();
+    buildTimersWin();
+    buildMissingWin();
+    buildWatermark();
+    buildToasts();
+    buildGear();
+    buildEdit();
     buildMenu();
 
+    L.pop = mk("Panel", root, "DotaHelperPopup", { width: "100%", height: "100%", visibility: "collapse" });
     L.fx = mk("Panel", root, "DotaHelperFx", { width: "100%", height: "100%" });
     L.fx.hittestchildren = false;
 
+    updateGeometry();
     applyLayout();
   }
 
-  function buildPanel() {
-    L.panel = mk("Panel", root, "DotaHelperPanel", {
-      width: "280px", height: "fit-children", horizontalAlign: "left", marginLeft: "16px",
-      flowChildren: "down", backgroundColor: "#0e1116dd", borderRadius: "4px", padding: "6px 10px 10px 10px",
-      border: "1px solid #2a2f3a"
+  // рамка окна: заголовок с точкой акцента, справа короткое значение
+  function frame(parent, id, width, title, headId, headFn) {
+    var f = mk("Panel", parent, id, { width: width + "px", flowChildren: "down", borderRadius: "10px",
+      border: "1px solid " + T.line2, boxShadow: "#000000a8 0px 8px 24px 0px" });
+    var hs = { width: "100%", height: "32px", flowChildren: "right", padding: "0px 12px", borderBottom: "1px solid " + T.line,
+      backgroundColor: "#ffffff06" };
+    var head = headFn ? btn(f, headId, hs, headFn, { hint: "" }) : mk("Panel", f, headId || "", hs);
+    var d = mk("Panel", head, "", { width: "6px", height: "6px", borderRadius: "3px", verticalAlign: "center" });
+    var t = lbl(head, title, { fontSize: "11px", fontWeight: "bold", color: T.sub, letterSpacing: "1.5px", verticalAlign: "center", marginLeft: "9px" });
+    spacer(head);
+    var r = lbl(head, "", { fontSize: "12px", fontWeight: "bold", color: T.text, verticalAlign: "center" });
+    paint.push(function () {
+      ss(d, "backgroundColor", acc());
+      ss(d, "boxShadow", acc() + " 0px 0px 7px 1px");
+      ss(f, "backgroundColor", al(T.bg, S.ui.winOpacity / 100));
     });
-    var head = btn(L.panel, "DotaHelperPanelHead", "DOTA HELPER  ·  меню", toggleMenu,
-      { width: "100%", backgroundColor: "#00000000", padding: "2px 0px", marginRight: "0px", marginBottom: "4px" },
-      { fontSize: "14px", color: "#9aa3b2", fontWeight: "bold", letterSpacing: "1px", horizontalAlign: "left" });
-    L.panelHead = head;
+    return { f: f, head: head, title: t, right: r };
+  }
 
+  function buildTimersWin() {
+    var w = frame(elOuter("timers"), "DotaHelperPanel", 270, "ТАЙМЕРЫ", "DotaHelperPanelHead", toggleMenu);
+    L.tw = w;
+    var list = mk("Panel", w.f, "", { width: "100%", flowChildren: "down", padding: "4px 0px 2px 0px" });
     L.rows = [];
     for (var i = 0; i < 10; i++) {
-      var row = mk("Panel", L.panel, "", { width: "100%", height: "24px" });
-      var dot = mk("Panel", row, "", { width: "8px", height: "8px", borderRadius: "4px", verticalAlign: "center" });
-      var name = mk("Label", row, "", { fontSize: "16px", color: "#f2f4f8", marginLeft: "14px", verticalAlign: "center" });
-      var time = mk("Label", row, "", { fontSize: "17px", fontWeight: "bold", horizontalAlign: "right", verticalAlign: "center" });
-      L.rows.push({ row: row, dot: dot, name: name, time: time });
+      var row = mk("Panel", list, "", { width: "100%", height: "31px", padding: "0px 12px" });
+      var dot = mk("Panel", row, "", { width: "7px", height: "7px", borderRadius: "4px", verticalAlign: "center", marginTop: "-3px" });
+      var name = lbl(row, "", { fontSize: "13px", color: T.text, marginLeft: "17px", verticalAlign: "center", marginTop: "-3px" });
+      var time = lbl(row, "", { fontSize: "14px", fontWeight: "bold", horizontalAlign: "right", verticalAlign: "center", marginTop: "-3px" });
+      var track = mk("Panel", row, "", { width: "100%", height: "2px", verticalAlign: "bottom", marginBottom: "3px", backgroundColor: T.off, borderRadius: "1px" });
+      var fill = mk("Panel", row, "", { width: "0%", height: "2px", verticalAlign: "bottom", marginBottom: "3px", borderRadius: "1px" });
+      L.rows.push({ row: row, dot: dot, name: name, time: time, track: track, fill: fill });
     }
+    L.empty = lbl(list, "", { fontSize: "12px", color: T.dim, margin: "6px 12px 8px 12px" });
+    var foot = mk("Panel", w.f, "", { width: "100%", flowChildren: "down", padding: "7px 12px 10px 12px", borderTop: "1px solid " + T.line });
+    L.lh = lbl(foot, "", { fontSize: "12px", color: T.text });
+    L.info = lbl(foot, "", { fontSize: "11px", color: T.dim, marginTop: "2px" });
+    L.roshanBtn = btn(foot, "DotaHelperRoshanBtn", { marginTop: "8px", height: "26px", padding: "0px 10px", borderRadius: "7px",
+      flowChildren: "right", backgroundColor: al(T.red, 0.1), border: "1px solid " + al(T.red, 0.35) },
+      function () { roshanKilled(M.clock, true); }, { hint: "" });
+    mk("Panel", L.roshanBtn, "", { width: "6px", height: "6px", borderRadius: "3px", backgroundColor: T.red, verticalAlign: "center",
+      boxShadow: T.red + " 0px 0px 6px 0px" });
+    lbl(L.roshanBtn, "Рошан убит", { fontSize: "12px", color: "#ff8b98", verticalAlign: "center", marginLeft: "8px" });
+  }
 
-    L.missTitle = lbl(L.panel, "Пропали с карты", { fontSize: "13px", color: "#9aa3b2", marginTop: "6px", fontWeight: "bold" });
+  function buildMissingWin() {
+    var w = frame(elOuter("missing"), "DotaHelperMissing", 250, "ПРОПАЛИ ИЗ ВИДА");
+    L.mw = w;
+    var list = mk("Panel", w.f, "", { width: "100%", flowChildren: "down", padding: "4px 0px 6px 0px" });
     L.miss = [];
     for (var j = 0; j < 5; j++) {
-      var mr = mk("Panel", L.panel, "", { width: "100%", height: "22px" });
-      var img = mk("Image", mr, "", { width: "20px", height: "20px", verticalAlign: "center", saturation: "0.2", borderRadius: "10px" });
-      var mn = mk("Label", mr, "", { fontSize: "14px", color: "#d7dce5", marginLeft: "26px", verticalAlign: "center" });
-      var mt = mk("Label", mr, "", { fontSize: "15px", fontWeight: "bold", horizontalAlign: "right", verticalAlign: "center" });
-      L.miss.push({ row: mr, img: img, name: mn, time: mt });
+      var r = mk("Panel", list, "", { width: "100%", height: "38px", padding: "0px 12px" });
+      var img = mk("Image", r, "", { width: "28px", height: "28px", verticalAlign: "center", borderRadius: "7px",
+        saturation: "0.15", brightness: "0.8", border: "1px solid " + T.line2, backgroundColor: T.card2 });
+      scaleImg(img);
+      var n = lbl(r, "", { fontSize: "13px", fontWeight: "bold", color: T.text, marginLeft: "38px", marginTop: "3px" });
+      var z = lbl(r, "", { fontSize: "11px", color: T.sub, marginLeft: "38px", marginTop: "19px" });
+      var t = lbl(r, "", { fontSize: "14px", fontWeight: "bold", horizontalAlign: "right", verticalAlign: "center" });
+      L.miss.push({ row: r, img: img, name: n, zone: z, time: t });
     }
+  }
+  function scaleImg(img) { safe(function () { img.SetScaling("stretch-to-fit-preserve-aspect"); }); }
 
-    L.lh = lbl(L.panel, "", { fontSize: "14px", color: "#c5cbd6", marginTop: "6px" });
-    L.info = lbl(L.panel, "", { fontSize: "13px", color: "#757d8a", marginTop: "2px" });
+  function buildWatermark() {
+    var w = mk("Panel", elOuter("watermark"), "DotaHelperWatermark", { height: "32px", flowChildren: "right", padding: "0px 12px",
+      borderRadius: "9px", border: "1px solid " + T.line2, boxShadow: "#000000a0 0px 6px 18px 0px" });
+    var mark = mk("Panel", w, "", { width: "14px", height: "14px", borderRadius: "4px", verticalAlign: "center" });
+    lbl(w, "DOTA", { fontSize: "13px", fontWeight: "bold", color: T.text, letterSpacing: "1px", verticalAlign: "center", marginLeft: "9px" });
+    var h = lbl(w, "HELPER", { fontSize: "13px", fontWeight: "bold", letterSpacing: "1px", verticalAlign: "center", marginLeft: "4px" });
+    function sep() { mk("Panel", w, "", { width: "1px", height: "14px", backgroundColor: T.line2, verticalAlign: "center", marginLeft: "11px", marginRight: "11px" }); }
+    sep();
+    L.wmClock = lbl(w, "", { fontSize: "13px", fontWeight: "bold", color: T.text, verticalAlign: "center" });
+    sep();
+    L.wmDay = mk("Panel", w, "", { width: "8px", height: "8px", borderRadius: "4px", verticalAlign: "center" });
+    L.wmDayT = lbl(w, "", { fontSize: "12px", color: T.sub, verticalAlign: "center", marginLeft: "6px" });
+    L.wmSep = mk("Panel", w, "", { width: "1px", height: "14px", backgroundColor: T.line2, verticalAlign: "center", marginLeft: "11px", marginRight: "11px" });
+    L.wmKda = lbl(w, "", { fontSize: "12px", color: T.sub, verticalAlign: "center" });
+    L.wmPause = lbl(w, "ПАУЗА", { fontSize: "11px", fontWeight: "bold", color: T.red, verticalAlign: "center", marginLeft: "10px", visibility: "collapse" });
+    paint.push(function () {
+      ss(mark, "backgroundColor", acc());
+      ss(mark, "boxShadow", acc() + " 0px 0px 9px 1px");
+      ss(h, "color", acc());
+      ss(w, "backgroundColor", al(T.bg, S.ui.winOpacity / 100));
+    });
+  }
 
-    L.roshanBtn = btn(L.panel, "DotaHelperRoshanBtn", "Рошан убит (нажми)", function () { roshanKilled(M.clock, true); },
-      { marginTop: "6px", padding: "4px 8px", backgroundColor: "#3a1c1ccc", borderRadius: "3px", horizontalAlign: "left" },
-      { fontSize: "13px", color: "#ef9a9a" });
+  function buildToasts() {
+    L.cards = mk("Panel", elOuter("toasts"), "DotaHelperCards", { width: "340px", flowChildren: "down" });
+    L.cards.hittestchildren = false;
+    var demo = makeToast(L.cards, { title: "Пример оповещения", sub: "руна появится через 10 секунд", color: "#f5c542", deadline: 1 });
+    demo.count.text = "10 с";
+    demo.bar.style.width = "60%";
+    L.toastDemo = demo.panel;
+    L.toastDemo.style.visibility = "collapse";
+  }
+
+  function buildCenter() {
+    var c = mk("Panel", elOuter("center"), "", { width: "600px", flowChildren: "down" });
+    L.center = mk("Label", c, "DotaHelperCenter", { width: "100%", textAlign: "center", fontSize: "110px", fontWeight: "black",
+      color: "#ffffff", opacity: "0" });
+    L.centerCap = lbl(c, "", { width: "100%", textAlign: "center", fontSize: "15px", fontWeight: "bold", letterSpacing: "4px",
+      color: "#ffffffdd", opacity: "0", marginTop: "-6px", textShadow: "0px 0px 6px 2.0 #000000" });
+  }
+
+  function buildGear() {
+    L.gear = btn(elOuter("gear"), "DotaHelperGear", { width: "42px", height: "42px", borderRadius: "11px",
+      boxShadow: "#000000a0 0px 6px 18px 0px" }, toggleMenu, { hint: "" });
+    var g = lbl(L.gear, "DH", { fontSize: "14px", fontWeight: "black", horizontalAlign: "center", verticalAlign: "center" });
+    paint.push(function () {
+      ss(L.gear, "backgroundColor", al(T.bg, S.ui.winOpacity / 100));
+      ss(L.gear, "border", "1px solid " + al(acc(), 0.55));
+      ss(g, "color", acc());
+    });
   }
 
   function applyLayout() {
     if (!root) return;
-    L.panel.style.marginTop = S.ui.panelTop + "%";
-    L.gear.style.marginTop = S.ui.panelTop + "%";
-    var right = S.ui.cardsSide !== "left";
-    L.cards.style.horizontalAlign = right ? "right" : "left";
-    L.cards.style.marginRight = right ? "24px" : "0px";
-    L.cards.style.marginLeft = right ? "0px" : (S.ui.panel ? "312px" : "24px");
-    L.cards.style.marginTop = S.ui.cardsTop + "%";
-    for (var i = 0; i < L.rows.length; i++) if (i >= S.ui.panelRows) L.rows[i].row.style.visibility = "collapse";
-    L.panelHead.dhLabel.text = "DOTA HELPER  ·  меню (" + keyName(S.menuKey) + ")";
-    if (menu.foot) menu.foot.text = footText();
+    repaint();
+    ELEMENTS.forEach(function (d) { ss(L.el[d.id].dhIn, "uiScale", (S.ui.size[d.id] || 100) + "%"); });
+    placeAll();
+    if (menu.win) { ss(menu.inner, "uiScale", S.ui.menuScale + "%"); paintMenu(); placeMenu(); }
+    if (menu.foot) txt(menu.foot, footText());
+    paintEdit();
   }
 
   function keyName(k) { for (var i = 0; i < KEYS.length; i++) if (KEYS[i][0] === k) return KEYS[i][1]; return k; }
 
-  // ---------------- карточки ----------------
+  // ---------------- оповещения (карточки) ----------------
+  function makeToast(parent, o) {
+    var c = mk("Panel", parent, "", { width: "100%", marginBottom: "8px", backgroundColor: al(T.bg, 0.95),
+      border: "1px solid " + al(o.color, 0.25), borderRadius: "10px", boxShadow: "#000000b0 0px 6px 20px 0px" });
+    var body = mk("Panel", c, "", { width: "100%", flowChildren: "right", padding: "10px 12px 12px 12px" });
+    var ic = mk("Panel", body, "", { width: "34px", height: "34px", borderRadius: "10px", verticalAlign: "center",
+      backgroundColor: al(o.color, 0.13), border: "1px solid " + al(o.color, 0.35) });
+    mk("Panel", ic, "", { width: "10px", height: "10px", borderRadius: "5px", backgroundColor: o.color,
+      horizontalAlign: "center", verticalAlign: "center", boxShadow: o.color + " 0px 0px 10px 2px" });
+    var tx = mk("Panel", body, "", { width: "fill-parent-flow(1.0)", flowChildren: "down", marginLeft: "12px", verticalAlign: "center" });
+    lbl(tx, o.title, { fontSize: "15px", fontWeight: "bold", color: T.text, width: "100%", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+    if (o.sub) lbl(tx, o.sub, { fontSize: "12px", color: T.sub, marginTop: "1px", width: "100%" });
+    var count = mk("Label", body, "", { fontSize: "14px", fontWeight: "bold", color: o.color, verticalAlign: "center",
+      marginLeft: "8px", padding: "3px 9px", borderRadius: "8px", backgroundColor: al(o.color, 0.14),
+      visibility: o.deadline !== null && o.deadline !== undefined ? "visible" : "collapse" });
+    mk("Panel", c, "", { width: "100%", height: "2px", verticalAlign: "bottom", backgroundColor: "#ffffff0a" });
+    var bar = mk("Panel", c, "", { width: "100%", height: "2px", verticalAlign: "bottom", backgroundColor: o.color,
+      boxShadow: o.color + " 0px 0px 6px 0px" });
+    return { panel: c, count: count, bar: bar };
+  }
+
+  function toastsOnRight() {
+    var o = L.el.toasts;
+    if (!o || !o.dhXY) return true;
+    return o.dhXY[0] + (o.dhWH ? o.dhWH[0] / 2 : 170) > rootSize()[0] / 2;
+  }
+
   function addCard(o) {
-    // o: {key,title,sub,color,deadline|null,lead,hold,sound,flash,big}
+    // o: {key,title,sub,color,deadline|null,lead,hold,sound,flash,big,bigText}
     for (var i = 0; i < cards.length; i++) if (cards[i].key === o.key) return;
-    var right = S.ui.cardsSide !== "left";
-    var off = right ? "translateX(420px)" : "translateX(-420px)";
-    var c = mk("Panel", L.cards, "", {
-      width: "100%", height: "68px", marginBottom: "8px",
-      backgroundColor: "#12151bee", border: "1px solid #2a2f3a", borderRadius: "3px",
-      transform: off, opacity: "0",
-      transitionProperty: "transform, opacity", transitionDuration: "0.25s", transitionTimingFunction: "ease-out"
-    });
-    mk("Panel", c, "", { width: "6px", height: "100%", backgroundColor: o.color });
-    lbl(c, o.title, { fontSize: "20px", fontWeight: "bold", color: "#f2f4f8", marginLeft: "18px", marginTop: "8px" });
-    lbl(c, o.sub || "", { fontSize: "15px", color: "#9aa3b2", marginLeft: "18px", marginTop: "38px" });
-    var count = mk("Label", c, "", { fontSize: "30px", fontWeight: "bold", color: o.color, horizontalAlign: "right", verticalAlign: "center", marginRight: "16px" });
-    var bar = mk("Panel", c, "", { height: "4px", width: "0%", verticalAlign: "bottom", marginLeft: "6px", backgroundColor: o.color });
-    o.panel = c; o.count = count; o.bar = bar; o.created = wall(); o.leaving = false; o.off = off;
+    var off = toastsOnRight() ? "translateX(380px)" : "translateX(-380px)";
+    var t = makeToast(L.cards, o);
+    var c = t.panel;
+    apply(c, { transform: off, opacity: "0", transitionProperty: "transform, opacity", transitionDuration: "0.28s",
+      transitionTimingFunction: "ease-out" });
+    o.panel = c; o.count = t.count; o.bar = t.bar; o.created = wall(); o.leaving = false; o.off = off;
     if (o.lead === undefined) o.lead = 0;
     if (o.hold === undefined) o.hold = 3;
     cards.push(o);
-    $.Schedule(0.02, function () { if (c.IsValid()) { c.style.transform = "translateX(0px)"; c.style.opacity = "1"; } });
+    trimCards();
+    $.Schedule(0.02, function () { if (c.IsValid() && !o.leaving) { c.style.transform = "translateX(0px)"; c.style.opacity = "1"; } });
     if (o.sound) sound(o.sound);
+  }
+
+  function leave(c) {
+    if (c.leaving) return;
+    c.leaving = true;
+    if (!c.panel.IsValid()) return;
+    c.panel.style.transform = c.off;
+    c.panel.style.opacity = "0";
+    c.panel.DeleteAsync(0.3);
+  }
+
+  // не больше S.ui.toastMax карточек: первыми уходят простые сообщения без отсчёта
+  function trimCards() {
+    var live = cards.filter(function (c) { return !c.leaving; });
+    var extra = live.length - S.ui.toastMax;
+    for (var i = 0; i < live.length && extra > 0; i++) if (live[i].deadline === null) { leave(live[i]); extra--; }
+    for (i = 0; i < live.length && extra > 0; i++) if (!live[i].leaving) { leave(live[i]); extra--; }
   }
 
   function note(key, title, sub, color, hold, snd) {
@@ -559,28 +816,29 @@ var DH = (function () {
 
   function updateCards(clock) {
     var now = wall();
-    var blink = 0.5 + 0.5 * Math.sin(now * 12);
+    var blink = 0.5 + 0.5 * Math.sin(now * 10);
     for (var i = cards.length - 1; i >= 0; i--) {
       var c = cards[i];
-      if (!c.panel.IsValid()) { cards.splice(i, 1); continue; }
+      if (c.leaving || !c.panel.IsValid()) { cards.splice(i, 1); continue; }
       var frac, done;
       if (c.deadline !== null && clock !== null) {
         var rem = c.deadline - clock;
         if (rem <= 0) {
-          c.count.text = "СЕЙЧАС";
-          c.count.style.fontSize = "22px";
-          c.panel.style.backgroundColor = mixHex("#12151b", c.color, 0.18 + 0.15 * blink) + "ee";
-          c.panel.style.border = "2px solid " + mixHex(c.color, "#ffffff", blink * 0.5);
-          if (!c.flashed) {
-            c.flashed = true;
+          if (!c.now) {
+            c.now = true;
+            c.count.text = "СЕЙЧАС";
+            ss(c.count, "backgroundColor", c.color);
+            ss(c.count, "color", T.ink);
             if (c.flash && S.fx.edgeFlash) flash(c.color, 0.9, 1);
-            if (c.big && S.fx.bigCountdown) centerFx(c.bigText || "СЕЙЧАС", c.color, 1.1, 84);
+            if (c.big && S.fx.bigCountdown) centerFx(c.bigText || "СЕЙЧАС", c.color, 1.2, 96, c.title);
             if (c.sound) sound("now");
           }
+          ss(c.panel, "border", "1px solid " + al(c.color, 0.35 + 0.55 * blink));
+          ss(c.panel, "boxShadow", al(c.color, 0.2 + 0.35 * blink) + " 0px 0px 18px 0px");
           frac = 0;
         } else {
-          c.count.text = rem < 60 ? String(Math.ceil(rem)) : fmt(rem);
-          c.count.style.color = rem <= 5 ? mixHex(c.color, "#ffffff", blink) : c.color;
+          txt(c.count, rem < 60 ? Math.ceil(rem) + " с" : fmt(rem));
+          ss(c.count, "color", rem <= 5 ? mixHex(c.color, "#ffffff", blink) : c.color);
           frac = c.lead > 0 ? Math.min(1, rem / c.lead) : 0;
         }
         done = clock > c.deadline + c.hold;
@@ -588,14 +846,8 @@ var DH = (function () {
         frac = Math.max(0, 1 - (now - c.created) / c.hold);
         done = now - c.created > c.hold;
       }
-      c.bar.style.width = (frac * 100).toFixed(1) + "%";
-      if (done && !c.leaving) {
-        c.leaving = true;
-        c.panel.style.transform = c.off;
-        c.panel.style.opacity = "0";
-        c.panel.DeleteAsync(0.3);
-        cards.splice(i, 1);
-      }
+      ss(c.bar, "width", (frac * 100).toFixed(1) + "%");
+      if (done) { leave(c); cards.splice(i, 1); }
     }
   }
 
@@ -611,9 +863,9 @@ var DH = (function () {
     roshanKilledAt = t;
     roshanManual = !!manual;
     var lo = t + S.roshan.min, hi = t + S.roshan.max;
-    oneshots.roshan_min = { id: "roshan_min", label: "Рошан может ожить", at: [lo], lead: 60, color: "#ef5350", sound: "roshan", flash: true, sub: "окно " + fmt(lo) + " – " + fmt(hi) };
+    oneshots.roshan_min = { id: "roshan_min", label: "Рошан может ожить", at: [lo], lead: 60, period: S.roshan.min, color: "#ef5350", sound: "roshan", flash: true, sub: "окно " + fmt(lo) + " – " + fmt(hi) };
     oneshots.roshan_max = { id: "roshan_max", label: "Рошан точно жив", at: [hi], lead: 0.01, color: "#ef5350", sound: "roshan", panel: false };
-    oneshots.aegis = { id: "aegis", label: "Аегис исчезнет", at: [t + S.roshan.aegis], lead: 30, color: "#ffd54f", sound: "soft" };
+    oneshots.aegis = { id: "aegis", label: "Аегис исчезнет", at: [t + S.roshan.aegis], lead: 30, period: S.roshan.aegis, color: "#ffd54f", sound: "soft" };
     note("roshan@" + Math.round(t), "Рошан убит" + (manual ? " (вручную)" : ""), "возрождение " + fmt(lo) + " – " + fmt(hi), "#ef5350", 6, "roshan");
   }
 
@@ -626,7 +878,7 @@ var DH = (function () {
     if (t === null || t === undefined) return;
     var back = t + S.roshan.tormentor;
     var key = "tormentor_back_" + Math.round(t);
-    oneshots[key] = { id: key, label: "Торментор возродится", at: [back], lead: 30, color: "#7986cb", sound: "soft" };
+    oneshots[key] = { id: key, label: "Торментор возродится", at: [back], lead: 30, period: S.roshan.tormentor, color: "#7986cb", sound: "soft" };
     note("tormentor@" + Math.round(t), "Торментор убит", "вернётся в " + fmt(back), "#7986cb", 5);
   }
 
@@ -664,7 +916,7 @@ var DH = (function () {
       if (r.big && S.fx.bigCountdown) {
         occurrencesBetween(r, clock, clock + 3).forEach(function (t) {
           var n = Math.ceil(t - clock), key = r.id + "@" + t;
-          if (n >= 1 && n <= 3 && bigShown[key] !== n) { bigShown[key] = n; centerFx(String(n), r.color, 0.9, 120); }
+          if (n >= 1 && n <= 3 && bigShown[key] !== n) { bigShown[key] = n; centerFx(String(n), r.color, 0.9, 120, r.label); }
         });
       }
     });
@@ -698,7 +950,7 @@ var DH = (function () {
     H.lastKillW = now;
     if (!S.fx.killFx) return;
     flash("#ffca28", 1.1, 1);
-    centerFx(MULTI[clamp(H.multi, 1, MULTI.length) - 1], "#ffca28", 1.4, 72);
+    centerFx(MULTI[clamp(H.multi, 1, MULTI.length) - 1], "#ffca28", 1.4, 72, H.multi > 1 ? "серия убийств" : "");
   }
 
   function onDeath(clock, lp) {
@@ -1022,34 +1274,83 @@ var DH = (function () {
     }
   }
 
-  // ---------------- панель слева ----------------
-  function updatePanel(clock) {
-    var show = S.ui.panel && clock !== null;
-    ss(L.panel, "visibility", show ? "visible" : "collapse");
-    ss(L.gear, "visibility", (!S.ui.panel && S.ui.gearButton && (clock !== null || menu.open)) ? "visible" : "collapse");
+  // ---------------- окна на экране: обновление ----------------
+  var SAMPLE_TIMERS = [["Руны богатства", "#f5c542", 42, 0.8], ["Отвод", "#81c784", 12, 0.6],
+    ["Силовая руна", "#b388ff", 95, 0.2], ["Аегис исчезнет", "#ffd54f", 170, 0.4]];
+  var SAMPLE_MISS = [["Враг 1", "river_top", 7], ["Враг 2", "jungle_dire_bot", 31], ["Враг 3", "mid", 64]];
+  function agoColor(ago) { return ago < 15 ? "#ffffff" : (ago < 45 ? "#ffd54f" : "#ff8a65"); }
+
+  function updateWindows(clock) {
+    updateTimersWin(clock);
+    updateMissingWin(clock);
+    updateWatermark(clock);
+    elVis("toasts", S.ui.toasts && (clock !== null || edit.on));
+    ss(L.toastDemo, "visibility", edit.on && !cards.length ? "visible" : "collapse");
+    elVis("gear", elShown("gear") && (clock !== null || menu.open || edit.on));
+    elVis("center", true);
+  }
+
+  function updateTimersWin(clock) {
+    var show = S.ui.timers && (clock !== null || edit.on);
+    elVis("timers", show);
     if (!show) return;
-    var now = wall();
-    var items = [];
-    timerRules().forEach(function (r) {
-      if (r.panel === false) return;
-      var t = nextOccurrence(r, clock);
-      if (t !== null) items.push({ r: r, t: t });
-    });
-    items.sort(function (a, b) { return a.t - b.t; });
+    var now = wall(), items = [];
+    if (clock === null) {
+      SAMPLE_TIMERS.forEach(function (s) { items.push({ r: { label: s[0], color: s[1], lead: 10 }, rem: s[2], frac: s[3] }); });
+    } else {
+      timerRules().forEach(function (r) {
+        if (r.panel === false) return;
+        var t = nextOccurrence(r, clock);
+        if (t === null) return;
+        var period = r.period || r.interval || Math.max(60, r.lead || 0);
+        items.push({ r: r, rem: t - clock, frac: clamp(1 - (t - clock) / period, 0, 1) });
+      });
+      items.sort(function (a, b) { return a.rem - b.rem; });
+    }
+    var n = Math.min(items.length, S.ui.timersRows);
     for (var i = 0; i < L.rows.length; i++) {
-      var row = L.rows[i], it = i < S.ui.panelRows ? items[i] : null;
+      var row = L.rows[i], it = i < n ? items[i] : null;
       ss(row.row, "visibility", it ? "visible" : "collapse");
       if (!it) continue;
-      var rem = it.t - clock;
+      var soon = it.rem <= (it.r.lead || 10);
       ss(row.dot, "backgroundColor", it.r.color);
-      row.name.text = it.r.label;
-      row.time.text = fmt(Math.ceil(rem));
-      ss(row.time, "color", rem <= (it.r.lead || 10) ? mixHex(it.r.color, "#ffffff", 0.5 + 0.5 * Math.sin(now * 8)) : it.r.color);
+      ss(row.dot, "boxShadow", soon ? it.r.color + " 0px 0px 8px 1px" : NOSHADOW);
+      txt(row.name, it.r.label);
+      txt(row.time, fmt(Math.ceil(it.rem)));
+      ss(row.time, "color", soon ? mixHex(it.r.color, "#ffffff", 0.5 + 0.5 * Math.sin(now * 8)) : it.r.color);
+      ss(row.track, "visibility", S.ui.timerBars ? "visible" : "collapse");
+      ss(row.fill, "visibility", S.ui.timerBars ? "visible" : "collapse");
+      ss(row.fill, "width", (it.frac * 100).toFixed(1) + "%");
+      ss(row.fill, "backgroundColor", it.r.color);
     }
+    ss(L.empty, "visibility", n ? "collapse" : "visible");
+    txt(L.empty, timersActive() ? "Сейчас таймеров нет" : "На этой карте таймеры выключены");
+    txt(L.tw.right, clock === null ? "пример" : fmt(clock));
 
-    // пропавшие враги
+    // ластхиты
+    var lp = localPlayer();
+    if (S.hero.lhGoal > 0 && !M.spectator && clock !== null && clock > 0) {
+      var lh = safe(function () { return Players.GetLastHits(lp); }, 0);
+      if (clock <= 600) {
+        var plan = Math.round(S.hero.lhGoal * clock / 600), diff = lh - plan;
+        txt(L.lh, "Ластхиты " + lh + " · план " + plan + " (" + (diff >= 0 ? "+" : "") + diff + ")");
+        ss(L.lh, "color", diff >= 0 ? T.green : "#ff8b98");
+      } else {
+        txt(L.lh, "Ластхиты " + lh + " · " + (lh / (clock / 60)).toFixed(1) + " в минуту");
+        ss(L.lh, "color", T.text);
+      }
+      ss(L.lh, "visibility", "visible");
+    } else ss(L.lh, "visibility", "collapse");
+
+    var day = safe(function () { return Game.IsDayTime(); }, true);
+    txt(L.info, clock === null ? "Так окно будет выглядеть в игре" :
+      (M.paused ? "ПАУЗА · " : "") + (day ? "день" : "ночь") + " · " + modeText());
+    ss(L.roshanBtn, "visibility", S.roshan.on && clock !== null ? "visible" : "collapse");
+  }
+
+  function updateMissingWin(clock) {
     var miss = [];
-    if (S.enemies.list && !M.spectator) {
+    if (S.enemies.list && !M.spectator && clock !== null) {
       for (var k in E) {
         var r = E[k];
         if (r.seen || r.dead || r.lastSeenClock === null) continue;
@@ -1058,41 +1359,43 @@ var DH = (function () {
       }
       miss.sort(function (a, b) { return a.ago - b.ago; });
     }
-    ss(L.missTitle, "visibility", miss.length ? "visible" : "collapse");
+    var demo = edit.on && !miss.length;
+    var show = elShown("missing") && (miss.length > 0 || edit.on);
+    elVis("missing", show);
+    if (!show) return;
+    if (demo) miss = SAMPLE_MISS.map(function (s) { return { r: { name: s[0], zone: s[1], icon: "" }, ago: s[2] }; });
+    txt(L.mw.right, String(miss.length));
+    ss(L.mw.right, "color", acc());
     for (var j = 0; j < L.miss.length; j++) {
-      var mrow = L.miss[j], ms = miss[j];
-      ss(mrow.row, "visibility", ms ? "visible" : "collapse");
+      var row = L.miss[j], ms = miss[j];
+      ss(row.row, "visibility", ms ? "visible" : "collapse");
       if (!ms) continue;
-      if (mrow.icon !== ms.r.icon) { mrow.icon = ms.r.icon; safe(function () { mrow.img.SetImage(ms.r.icon); }); }
-      mrow.name.text = ms.r.name + " · " + (ZONE_RU[ms.r.zone] || "");
-      mrow.time.text = fmtAgo(ms.ago);
-      ss(mrow.time, "color", ms.ago < 15 ? "#ffffff" : (ms.ago < 45 ? "#ffd54f" : "#ff8a65"));
+      if (row.icon !== ms.r.icon) { row.icon = ms.r.icon; if (ms.r.icon) safe(function () { row.img.SetImage(ms.r.icon); }); }
+      txt(row.name, ms.r.name);
+      txt(row.zone, ZONE_RU[ms.r.zone] || "");
+      txt(row.time, fmtAgo(ms.ago));
+      ss(row.time, "color", agoColor(ms.ago));
     }
+  }
 
-    // ластхиты
-    var lp = localPlayer();
-    if (S.hero.lhGoal > 0 && !M.spectator && clock > 0) {
-      var lh = safe(function () { return Players.GetLastHits(lp); }, 0);
-      if (clock <= 600) {
-        var plan = Math.round(S.hero.lhGoal * clock / 600), diff = lh - plan;
-        L.lh.text = "Ластхиты " + lh + " · план " + plan + " (" + (diff >= 0 ? "+" : "") + diff + ")";
-        ss(L.lh, "color", diff >= 0 ? "#81c784" : "#ef9a9a");
-      } else {
-        L.lh.text = "Ластхиты " + lh + " · " + (lh / (clock / 60)).toFixed(1) + " в минуту";
-        ss(L.lh, "color", "#c5cbd6");
-      }
-      ss(L.lh, "visibility", "visible");
-    } else ss(L.lh, "visibility", "collapse");
-
+  function updateWatermark(clock) {
+    elVis("watermark", S.ui.watermark);
+    if (!S.ui.watermark) return;
+    txt(L.wmClock, clock === null ? (STAGES[M.state] || "Dota 2") : fmt(clock));
     var day = safe(function () { return Game.IsDayTime(); }, true);
-    L.info.text = (M.paused ? "ПАУЗА · " : "") + fmt(clock) + " · " + (day ? "день" : "ночь") +
-      (timersActive() ? "" : " · таймеры выкл (кастомка)");
-    ss(L.roshanBtn, "visibility", S.roshan.on ? "visible" : "collapse");
+    ss(L.wmDay, "backgroundColor", day ? "#ffd54f" : "#8c9eff");
+    ss(L.wmDay, "boxShadow", (day ? "#ffd54f" : "#8c9eff") + " 0px 0px 6px 0px");
+    txt(L.wmDayT, day ? "день" : "ночь");
+    var lp = localPlayer();
+    var kda = M.spectator ? "зритель" : safe(function () { return Players.GetKills(lp) + " / " + Players.GetDeaths(lp) + " / " + Players.GetAssists(lp); }, "");
+    txt(L.wmKda, kda);
+    ss(L.wmSep, "visibility", kda ? "visible" : "collapse");
+    ss(L.wmPause, "visibility", M.paused ? "visible" : "collapse");
   }
 
   // ---------------- эффекты (каждый кадр) ----------------
   function flash(color, dur, peak) { FX.flashes.push({ c: color, t0: wall(), d: dur, p: peak }); }
-  function centerFx(text, color, dur, size) { FX.center = { text: text, c: color, t0: wall(), d: dur, size: size }; }
+  function centerFx(text, color, dur, size, cap) { FX.center = { text: text, c: color, t0: wall(), d: dur, size: size, cap: cap || "" }; }
 
   function setEdges(color, opacity) {
     L.edges.forEach(function (e) {
@@ -1116,14 +1419,19 @@ var DH = (function () {
 
   function centerStep(now) {
     var c = FX.center;
-    if (!c) { ss(L.center, "opacity", "0"); return; }
+    if (c && now - c.t0 > c.d) c = FX.center = null;
+    if (!c && edit.on) c = { text: "3", c: acc(), t0: now - 1, d: 1e9, size: 110, cap: "отсчёт до руны", demo: true };
+    if (!c) { ss(L.center, "opacity", "0"); ss(L.centerCap, "opacity", "0"); return; }
     var age = now - c.t0;
-    if (age > c.d) { FX.center = null; ss(L.center, "opacity", "0"); return; }
-    if (L.center.text !== c.text) L.center.text = c.text;
+    txt(L.center, c.text);
+    txt(L.centerCap, String(c.cap).toUpperCase());
     ss(L.center, "color", c.c);
+    ss(L.center, "textShadow", "0px 0px 26px 2.5 " + al(c.c, 0.7));
     ss(L.center, "fontSize", c.size + "px");
-    ss(L.center, "preTransformScale2d", (1 + 0.6 * Math.max(0, 1 - age / 0.15)).toFixed(2));
-    ss(L.center, "opacity", clamp((c.d - age) / 0.3, 0, 1).toFixed(2));
+    ss(L.center, "preTransformScale2d", (1 + 0.5 * Math.max(0, 1 - age / 0.16)).toFixed(2));
+    var op = c.demo ? 1 : clamp((c.d - age) / 0.3, 0, 1);
+    ss(L.center, "opacity", op.toFixed(2));
+    ss(L.centerCap, "opacity", (c.cap ? op * 0.9 : 0).toFixed(2));
   }
 
   function cursor() {
@@ -1132,111 +1440,291 @@ var DH = (function () {
     return toLocal(c[0], c[1]);
   }
 
-  function trailColor(mode, i, k, now) {
-    if (mode === "rainbow") return hsl(now * 160 + i * 18, 1, 0.6);
-    if (mode === "comet") return mixHex("#ffffff", S.fx.trailColor, Math.min(1, k * 2.5));
+  // ---------------- трейлы курсора ----------------
+  // «Лента», «Радужная лента», «Пружинка», «Кольцо», «Пыльца фей», «Пузыри» и «Снег» —
+  // переложение эффектов из библиотеки cursor-effects Тима Холмана (github.com/tholman/cursor-effects,
+  // лицензия MIT) с canvas на панели Panorama.
+  var RB = ["#fe0000", "#fd8c00", "#ffe500", "#119f0b", "#0644b3", "#c22edc"];
+  var RAINBOW_BANDS = (function () {
+    var s = "gradient( linear, 0% 0%, 0% 100%, from( " + RB[0] + " )";
+    for (var i = 1; i < RB.length; i++) {
+      var p = (i / RB.length).toFixed(3);
+      s += ", color-stop( " + p + ", " + RB[i - 1] + " ), color-stop( " + p + ", " + RB[i] + " )";
+    }
+    return s + ", to( " + RB[RB.length - 1] + " ) )";
+  })();
+  var FAIRY = ["#ff6fa8", "#ffe14d", "#3fd0e0", "#b89cff", "#7dffb0"];
+  var PART_MAX = 110;
+
+  function tcol(i, n, now) {
+    if (S.fx.trailRainbow) return hsl(now * 140 + i * (300 / Math.max(1, n)), 1, 0.62);
     return S.fx.trailColor;
+  }
+  function pool(arr, i) {
+    while (arr.length <= i) arr.push(mk("Panel", L.fx, "", { opacity: "0" }));
+    return arr[i];
+  }
+  function hideFrom(arr, i) { for (; i < arr.length; i++) ss(arr[i], "opacity", "0"); }
+
+  function dot(d, x, y, size, col, a, g) {
+    var sz = size.toFixed(1) + "px";
+    ss(d, "width", sz);
+    ss(d, "height", sz);
+    ss(d, "borderRadius", (size / 2).toFixed(1) + "px");
+    ss(d, "position", (x - size / 2).toFixed(1) + "px " + (y - size / 2).toFixed(1) + "px 0px");
+    ss(d, "backgroundColor", col);
+    ss(d, "opacity", a.toFixed(2));
+    ss(d, "boxShadow", g > 0 ? col + " 0px 0px " + Math.round(size * g) + "px " + Math.round(size * 0.2 * g) + "px" : NOSHADOW);
+  }
+
+  // отрезок от (x1,y1) к (x2,y2): прямоугольник, повёрнутый вокруг левого края
+  function seg(s, x1, y1, x2, y2, th, bg, a, glowCol) {
+    var dx = x2 - x1, dy = y2 - y1, len = Math.sqrt(dx * dx + dy * dy);
+    if (len < 0.8) { ss(s, "opacity", "0"); return; }
+    ss(s, "transformOrigin", "0% 50%");
+    ss(s, "width", (len + th * 0.5).toFixed(1) + "px");
+    ss(s, "height", th.toFixed(1) + "px");
+    ss(s, "borderRadius", (th / 2).toFixed(1) + "px");
+    ss(s, "position", x1.toFixed(1) + "px " + (y1 - th / 2).toFixed(1) + "px 0px");
+    ss(s, "transform", "rotateZ(" + (Math.atan2(dy, dx) * 180 / Math.PI).toFixed(1) + "deg)");
+    ss(s, "backgroundColor", bg);
+    ss(s, "opacity", a.toFixed(2));
+    ss(s, "boxShadow", glowCol ? glowCol + " 0px 0px " + Math.round(th * 1.3) + "px 0px" : NOSHADOW);
+  }
+
+  function resetTrail() {
+    FX.pts = []; FX.chain = []; FX.spring = null;
+    hideFrom(FX.dots, 0);
+    hideFrom(FX.segs, 0);
+    if (FX.ring) { ss(FX.ring.o, "opacity", "0"); ss(FX.ring.i, "opacity", "0"); FX.ring.init = false; }
   }
 
   function trailStep(now, dt, cur) {
-    var mode = S.fx.trail, n = clamp(Math.round(S.fx.trailLen), 4, 40);
-    var line = mode === "comet" || mode === "neon" || mode === "rainbow";
-    if (line && cur) {
+    var mode = S.fx.trail;
+    if (mode !== FX.mode) { resetTrail(); FX.mode = mode; }
+    var f = clamp(dt * 60, 0.2, 3);
+    if (mode === "comet" || mode === "neon") dotsStep(now, cur, mode);
+    else if (mode === "ribbon" || mode === "rainbow") ribbonStep(now, f, cur, mode === "rainbow");
+    else if (mode === "spring") springStep(now, f, cur);
+    else if (mode === "ring") followStep(now, f, cur);
+    else if (mode === "fairy" || mode === "bubbles" || mode === "snow" || mode === "sparks") emit(mode, cur);
+    FX.lastCur = cur;
+  }
+
+  // Комета и Неон: точки по следу мыши, хвост тает
+  function dotsStep(now, cur, mode) {
+    var n = clamp(Math.round(S.fx.trailLen), 4, 40);
+    if (cur) {
       var h = FX.pts[0];
       if (!h || Math.abs(h.x - cur[0]) + Math.abs(h.y - cur[1]) > 0.6) FX.pts.unshift({ x: cur[0], y: cur[1], t: now });
     }
     var life = 0.12 + n * 0.018;
-    if (!line) FX.pts.length = 0;
     while (FX.pts.length > n) FX.pts.pop();
     while (FX.pts.length && now - FX.pts[FX.pts.length - 1].t > life) FX.pts.pop();
-    while (FX.dots.length < FX.pts.length) FX.dots.push(mk("Panel", L.fx, "", { width: "4px", height: "4px", opacity: "0" }));
     var neon = mode === "neon";
-    for (var i = 0; i < FX.dots.length; i++) {
-      var d = FX.dots[i], p = FX.pts[i];
-      if (neon !== FX.neon) ss(d, "boxShadow", "#00000000 0px 0px 0px 0px");
-      if (!p) { ss(d, "opacity", "0"); continue; }
+    for (var i = 0; i < FX.pts.length; i++) {
+      var d = pool(FX.dots, i), p = FX.pts[i];
       var k = n > 1 ? i / (n - 1) : 0;
       var a = (1 - k) * Math.max(0, 1 - (now - p.t) / life);
       if (a < 0.02) { ss(d, "opacity", "0"); continue; }
       var size = Math.max(2, S.fx.trailSize * (1 - 0.7 * k));
-      var col = trailColor(mode, i, k, now), sz = size.toFixed(1) + "px";
-      ss(d, "width", sz);
-      ss(d, "height", sz);
-      ss(d, "borderRadius", (size / 2).toFixed(1) + "px");
-      ss(d, "position", (p.x - size / 2).toFixed(1) + "px " + (p.y - size / 2).toFixed(1) + "px 0px");
-      ss(d, "backgroundColor", col);
-      ss(d, "opacity", a.toFixed(2));
-      if (neon) ss(d, "boxShadow", col + " 0px 0px " + Math.round(size) + "px " + Math.round(size * 0.25) + "px");
+      var col = tcol(i, n, now);
+      if (mode === "comet" && !S.fx.trailRainbow) col = mixHex("#ffffff", col, Math.min(1, k * 2.5));
+      dot(d, p.x, p.y, size, col, a, neon ? 1 : (S.fx.trailGlow ? 0.5 : 0));
     }
-    FX.neon = neon;
+    hideFrom(FX.dots, FX.pts.length);
+  }
 
-    // искры
-    if (mode === "sparks" && cur && FX.lastCur) {
-      var dx = cur[0] - FX.lastCur[0], dy = cur[1] - FX.lastCur[1];
-      var cnt = Math.min(4, Math.floor(Math.sqrt(dx * dx + dy * dy) / 6));
-      for (var s = 0; s < cnt; s++) spawnSpark(cur, now);
+  // Лента: цепочка точек, каждая догоняет предыдущую (rainbowCursor, шаг 0.4)
+  function ribbonStep(now, f, cur, bands) {
+    var n = clamp(Math.round(S.fx.trailLen), 6, 40), P = FX.chain;
+    if (!P.length) { if (!cur) return; for (var i = 0; i < n; i++) P.push({ x: cur[0], y: cur[1] }); }
+    while (P.length > n) P.pop();
+    while (P.length < n) P.push({ x: P[P.length - 1].x, y: P[P.length - 1].y });
+    if (cur) { P[0].x = cur[0]; P[0].y = cur[1]; }
+    var k = 1 - Math.pow(1 - 0.42, f);
+    for (var j = 1; j < n; j++) { P[j].x += (P[j - 1].x - P[j].x) * k; P[j].y += (P[j - 1].y - P[j].y) * k; }
+    var base = S.fx.trailSize, total = 0;
+    for (j = 1; j < n; j++) total += Math.abs(P[j].x - P[j - 1].x) + Math.abs(P[j].y - P[j - 1].y);
+    var fade = clamp(total / 40, 0, 1);      // мышь стоит: лента стягивается и гаснет
+    for (j = 0; j < n - 1; j++) {
+      var t = j / (n - 1), s = pool(FX.segs, j);
+      if (fade < 0.03) { ss(s, "opacity", "0"); continue; }
+      if (bands) {
+        seg(s, P[j].x, P[j].y, P[j + 1].x, P[j + 1].y, Math.max(6, base * 1.1 + 3) * (1 - t * 0.5), RAINBOW_BANDS, fade * 0.95 * (1 - t * 0.8), null);
+        ss(s, "borderRadius", "2px");
+      } else {
+        var col = tcol(j, n, now);
+        if (!S.fx.trailRainbow) col = mixHex("#ffffff", col, Math.min(1, t * 3 + 0.35));
+        seg(s, P[j].x, P[j].y, P[j + 1].x, P[j + 1].y, Math.max(1.5, base * (1 - t) * 0.85 + 1), col, fade * 0.95 * (1 - t * 0.85),
+          S.fx.trailGlow ? col : null);
+      }
     }
-    FX.lastCur = cur;
-    for (var j = 0; j < FX.sparks.length; j++) {
-      var sp = FX.sparks[j], age = now - sp.t0;
-      if (!sp.on) continue;
-      if (age > sp.life) { sp.on = false; ss(sp.p, "opacity", "0"); continue; }
-      sp.x += sp.vx * dt; sp.y += sp.vy * dt; sp.vy += 420 * dt;
-      var sz2 = Math.max(1, sp.size * (1 - age / sp.life));
-      ss(sp.p, "width", sz2.toFixed(1) + "px");
-      ss(sp.p, "height", sz2.toFixed(1) + "px");
-      ss(sp.p, "borderRadius", (sz2 / 2).toFixed(1) + "px");
-      ss(sp.p, "position", (sp.x - sz2 / 2).toFixed(1) + "px " + (sp.y - sz2 / 2).toFixed(1) + "px 0px");
-      ss(sp.p, "opacity", (1 - age / sp.life).toFixed(2));
+    hideFrom(FX.segs, n - 1);
+  }
+
+  // Пружинка: точки на пружинах свисают за курсором (springyEmojiCursor)
+  function springStep(now, f, cur) {
+    var n = clamp(Math.round(S.fx.trailLen / 2.5), 4, 14), Sp = FX.spring, i;
+    if (!Sp || Sp.length !== n) {
+      if (!cur) return;
+      Sp = FX.spring = [];
+      for (i = 0; i < n; i++) Sp.push({ x: cur[0], y: cur[1], vx: 0, vy: 0 });
+    }
+    if (cur) { Sp[0].x = cur[0]; Sp[0].y = cur[1]; }
+    var SEG = Math.max(8, S.fx.trailSize * 0.9), K = 10, MASS = 1, GRAV = 50, RES = 10, DT = 0.01, STOP = 0.1, BOUNCE = 0.7;
+    var rs = rootSize(), size = Math.max(4, S.fx.trailSize * 0.8);
+    function force(a, b, out) {
+      var dx = Sp[a].x - Sp[b].x, dy = Sp[a].y - Sp[b].y, len = Math.sqrt(dx * dx + dy * dy);
+      if (len > SEG) { var F = K * (len - SEG); out[0] += dx / len * F; out[1] += dy / len * F; }
+    }
+    var steps = Math.max(1, Math.round(f));
+    for (var st = 0; st < steps; st++) {
+      for (i = 1; i < n; i++) {
+        var fo = [0, 0], q = Sp[i];
+        force(i - 1, i, fo);
+        if (i < n - 1) force(i + 1, i, fo);
+        var ax = (fo[0] - q.vx * RES) / MASS, ay = (fo[1] - q.vy * RES) / MASS + GRAV;
+        q.vx += DT * ax; q.vy += DT * ay;
+        if (Math.abs(q.vx) < STOP && Math.abs(q.vy) < STOP && Math.abs(ax) < STOP && Math.abs(ay) < STOP) { q.vx = 0; q.vy = 0; }
+        q.x += q.vx; q.y += q.vy;
+        if (q.y >= rs[1] - size - 1) { if (q.vy > 0) q.vy = -BOUNCE * q.vy; q.y = rs[1] - size - 1; }
+        if (q.x >= rs[0] - size) { if (q.vx > 0) q.vx = -BOUNCE * q.vx; q.x = rs[0] - size - 1; }
+        if (q.x < 0) { if (q.vx < 0) q.vx = -BOUNCE * q.vx; q.x = 0; }
+      }
+    }
+    for (i = 0; i < n; i++) {
+      var col = tcol(i, n, now);
+      dot(pool(FX.dots, i), Sp[i].x, Sp[i].y, i === 0 ? size * 0.6 : size, col, i === 0 ? 0.9 : 1, S.fx.trailGlow ? 0.8 : 0);
+      if (i < n - 1) seg(pool(FX.segs, i), Sp[i].x, Sp[i].y, Sp[i + 1].x, Sp[i + 1].y, 2, al(col, 0.55), 1, null);
+    }
+    hideFrom(FX.dots, n);
+    hideFrom(FX.segs, n - 1);
+  }
+
+  // Кольцо: догоняет курсор с задержкой, точка ровно под курсором (followingDotCursor)
+  function followStep(now, f, cur) {
+    var R = FX.ring;
+    if (!R) R = FX.ring = { o: mk("Panel", L.fx, "", { opacity: "0" }), i: mk("Panel", L.fx, "", { opacity: "0" }), init: false, press: 0 };
+    if (!cur) { ss(R.o, "opacity", "0"); ss(R.i, "opacity", "0"); return; }
+    if (!R.init) { R.x = cur[0]; R.y = cur[1]; R.init = true; }
+    var k = 1 - Math.pow(1 - 1 / 6, f);
+    R.x += (cur[0] - R.x) * k;
+    R.y += (cur[1] - R.y) * k;
+    R.press += ((FX.down0 ? 1 : 0) - R.press) * Math.min(1, 0.35 * f);
+    var size = (S.fx.trailSize * 2 + 10) * (1 - 0.3 * R.press), col = tcol(0, 1, now);
+    ss(R.o, "width", size.toFixed(1) + "px");
+    ss(R.o, "height", size.toFixed(1) + "px");
+    ss(R.o, "borderRadius", "50%");
+    ss(R.o, "border", "2px solid " + col);
+    ss(R.o, "backgroundColor", al(col, 0.06 + 0.18 * R.press));
+    ss(R.o, "boxShadow", S.fx.trailGlow ? al(col, 0.6) + " 0px 0px 12px 0px" : NOSHADOW);
+    ss(R.o, "position", (R.x - size / 2).toFixed(1) + "px " + (R.y - size / 2).toFixed(1) + "px 0px");
+    ss(R.o, "opacity", "1");
+    dot(R.i, cur[0], cur[1], 5, col, 1, S.fx.trailGlow ? 1 : 0);
+  }
+
+  // Частицы: пыльца фей, пузыри, снег, искры
+  function emit(mode, cur) {
+    if (!cur || !FX.lastCur) return;
+    var dx = cur[0] - FX.lastCur[0], dy = cur[1] - FX.lastCur[1], d = Math.sqrt(dx * dx + dy * dy);
+    if (d < 1.5) return;
+    var cnt = mode === "sparks" ? Math.min(4, Math.floor(d / 6)) : (d > 40 ? 2 : 1);
+    for (var i = 0; i < cnt; i++) {
+      var t = cnt > 1 ? i / cnt : 0;
+      spawnPart(mode, cur[0] - dx * t, cur[1] - dy * t);
     }
   }
 
-  function spawnSpark(cur, now) {
-    var sp = null;
-    for (var i = 0; i < FX.sparks.length; i++) if (!FX.sparks[i].on) { sp = FX.sparks[i]; break; }
-    if (!sp) {
-      if (FX.sparks.length < 48) { sp = { p: mk("Panel", L.fx, "", { opacity: "0" }) }; FX.sparks.push(sp); }
-      else sp = FX.sparks[Math.floor(Math.random() * FX.sparks.length)];
+  function spawnPart(kind, x, y) {
+    var p = null, i, r = Math.random;
+    for (i = 0; i < FX.parts.length; i++) if (!FX.parts[i].on) { p = FX.parts[i]; break; }
+    if (!p) {
+      if (FX.parts.length >= PART_MAX) return;
+      p = { p: mk("Panel", L.fx, "", { opacity: "0" }) };
+      FX.parts.push(p);
     }
-    var ang = Math.random() * Math.PI * 2, spd = 40 + Math.random() * 140;
-    sp.on = true; sp.t0 = now; sp.life = 0.35 + Math.random() * 0.4;
-    sp.x = cur[0]; sp.y = cur[1]; sp.vx = Math.cos(ang) * spd; sp.vy = Math.sin(ang) * spd - 60;
-    sp.size = S.fx.trailSize * (0.4 + Math.random() * 0.5);
-    ss(sp.p, "backgroundColor", Math.random() < 0.5 ? S.fx.trailColor : hsl(Math.random() * 360, 1, 0.65));
+    var sgn = r() < 0.5 ? -1 : 1, size = S.fx.trailSize, col, now = wall();
+    p.on = true; p.kind = kind; p.x = x; p.y = y; p.age = 0;
+    if (kind === "fairy") {
+      p.life = 60 + r() * 30; p.vx = sgn * r() / 2; p.vy = r() * 0.7 + 0.9; p.size = size * 0.8;
+      col = S.fx.trailRainbow || r() < 0.6 ? FAIRY[Math.floor(r() * FAIRY.length)] : mixHex(S.fx.trailColor, "#ffffff", r() * 0.5);
+    } else if (kind === "bubbles") {
+      p.life = 60 + r() * 60; p.vx = sgn * r() / 10; p.vy = -0.4 - r(); p.size = size * 1.6;
+      col = S.fx.trailRainbow ? hsl(now * 90 + r() * 120, 0.9, 0.7) : mixHex(S.fx.trailColor, "#ffffff", 0.35);
+    } else if (kind === "snow") {
+      p.life = 80 + r() * 60; p.vx = sgn * r() / 2; p.vy = 1 + r(); p.size = Math.max(3, size * (0.3 + r() * 0.35));
+      col = S.fx.trailRainbow ? hsl(r() * 360, 0.8, 0.8) : mixHex("#eef6ff", S.fx.trailColor, 0.15);
+    } else {
+      var ang = r() * Math.PI * 2, spd = (40 + r() * 140) / 60;
+      p.life = (0.35 + r() * 0.4) * 60; p.vx = Math.cos(ang) * spd; p.vy = Math.sin(ang) * spd - 1; p.size = size * (0.4 + r() * 0.5);
+      col = S.fx.trailRainbow || r() < 0.5 ? hsl(r() * 360, 1, 0.65) : S.fx.trailColor;
+    }
+    var q = p.p;
+    ss(q, "transform", kind === "fairy" ? "rotateZ(45deg)" : "rotateZ(0deg)");
+    ss(q, "borderRadius", kind === "fairy" ? "2px" : "50%");
+    ss(q, "backgroundColor", kind === "bubbles" ? al(col, 0.1) : col);
+    ss(q, "border", kind === "bubbles" ? "1px solid " + al(col, 0.85) : "0px solid #00000000");
+    ss(q, "boxShadow", S.fx.trailGlow && kind !== "bubbles" ? col + " 0px 0px 7px 0px" : NOSHADOW);
   }
 
-  function ringStep(now, cur) {
+  function partStep(dt) {
+    var f = clamp(dt * 60, 0.2, 3);
+    for (var i = 0; i < FX.parts.length; i++) {
+      var p = FX.parts[i];
+      if (!p.on) continue;
+      p.age += f;
+      if (p.age >= p.life) { p.on = false; ss(p.p, "opacity", "0"); continue; }
+      var k = p.age / p.life, sz, op;
+      p.x += p.vx * f;
+      p.y += p.vy * f;
+      if (p.kind === "fairy") { p.vy += 0.02 * f; sz = p.size * (1 - k); op = 1; }
+      else if (p.kind === "bubbles") {
+        p.vx += (Math.random() < 0.5 ? -1 : 1) * 2 / 75 * f; p.vy -= Math.random() / 600 * f;
+        sz = p.size * (0.2 + k); op = k > 0.8 ? (1 - k) / 0.2 : 1;
+      } else if (p.kind === "snow") { sz = p.size; op = 1 - k; }
+      else { p.vy += 0.117 * f; sz = p.size * (1 - k); op = 1 - k; }
+      sz = Math.max(1, sz);
+      ss(p.p, "width", sz.toFixed(1) + "px");
+      ss(p.p, "height", sz.toFixed(1) + "px");
+      ss(p.p, "position", (p.x - sz / 2).toFixed(1) + "px " + (p.y - sz / 2).toFixed(1) + "px 0px");
+      ss(p.p, "opacity", op.toFixed(2));
+    }
+  }
+
+  // круги при клике
+  function ripplesStep(now, cur) {
     if (S.fx.ripples && cur) {
       for (var b = 0; b < 2; b++) {
         var down = !!safe(function () { return GameUI.IsMouseDown(b); }, false);
-        if (down && !FX.mouse[b]) spawnRing(cur, b === 0 ? S.fx.trailColor : "#69f0ae", now);
+        if (down && !FX.mouse[b]) spawnRipple(cur, b === 0 ? tcol(0, 1, now) : T.green, now);
         FX.mouse[b] = down;
       }
     }
     for (var i = 0; i < FX.rings.length; i++) {
       var r = FX.rings[i];
       if (!r.on) continue;
-      var k = (now - r.t0) / 0.4;
+      var k = (now - r.t0) / 0.45;
       if (k >= 1) { r.on = false; ss(r.p, "opacity", "0"); continue; }
-      var size = 6 + 48 * k;
+      var e = 1 - Math.pow(1 - k, 3), size = 6 + 50 * e;
       ss(r.p, "width", size.toFixed(1) + "px");
       ss(r.p, "height", size.toFixed(1) + "px");
-      ss(r.p, "borderRadius", (size / 2).toFixed(1) + "px");
       ss(r.p, "position", (r.x - size / 2).toFixed(1) + "px " + (r.y - size / 2).toFixed(1) + "px 0px");
       ss(r.p, "opacity", (0.9 * (1 - k)).toFixed(2));
     }
   }
 
-  function spawnRing(cur, color, now) {
+  function spawnRipple(cur, color, now) {
     var r = null;
     for (var i = 0; i < FX.rings.length; i++) if (!FX.rings[i].on) { r = FX.rings[i]; break; }
     if (!r) {
       if (FX.rings.length >= 8) return;
-      r = { p: mk("Panel", L.fx, "", { opacity: "0" }) };
+      r = { p: mk("Panel", L.fx, "", { opacity: "0", borderRadius: "50%" }) };
       FX.rings.push(r);
     }
     r.on = true; r.t0 = now; r.x = cur[0]; r.y = cur[1];
     ss(r.p, "border", "2px solid " + color);
+    ss(r.p, "boxShadow", al(color, 0.5) + " 0px 0px 10px 0px");
   }
 
   function fxStep() {
@@ -1244,348 +1732,967 @@ var DH = (function () {
     var dt = FX.last ? Math.min(0.1, now - FX.last) : 0.016;
     FX.last = now;
     var cur = cursor();
+    inputStep(now, cur);
+    if (edit.on) editStep();
     trailStep(now, dt, cur);
-    ringStep(now, cur);
+    partStep(dt);
+    ripplesStep(now, cur);
     centerStep(now);
     edgeStep(now);
   }
 
-  // ---------------- меню ----------------
-  function buildMenu() {
-    var w = mk("Panel", root, "DotaHelperMenu", {
-      width: "900px", height: "660px", horizontalAlign: "center", verticalAlign: "center",
-      backgroundColor: "#0b0e13f5", border: "1px solid #3a4150", borderRadius: "8px", flowChildren: "down",
-      visibility: "collapse", boxShadow: "#000000cc 0px 0px 24px 0px"
-    });
-    w.hittest = true;
-    w.hittestchildren = true;
-    var head = mk("Panel", w, "", { width: "100%", height: "48px", backgroundColor: "#141a24", borderRadius: "8px 8px 0px 0px" });
-    lbl(head, "DOTA HELPER", { fontSize: "22px", fontWeight: "bold", color: "#f2f4f8", marginLeft: "18px", verticalAlign: "center", letterSpacing: "2px" });
-    lbl(head, "v" + DH_VERSION, { fontSize: "13px", color: "#6b7383", marginLeft: "190px", verticalAlign: "center" });
-    btn(head, "DotaHelperMenuClose", "×", closeMenu, { horizontalAlign: "right", marginRight: "10px", width: "40px", backgroundColor: "#3a1c1c" },
-      { fontSize: "22px", fontWeight: "bold" });
+  // ---------------- мышь: перетаскивание ----------------
+  // Два способа, оба работают одновременно:
+  //  1) зажать кнопку на окне и тянуть (опрос GameUI.IsMouseDown, что под курсором —
+  //     считаем по координатам окон);
+  //  2) кликнуть по окну, вести мышь, кликнуть ещё раз (на случай, если опрос мыши
+  //     над интерфейсом не срабатывает).
+  var drag = null, justDropped = null;
+  var EL_Z = ["gear", "toasts", "watermark", "missing", "timers", "center"];   // сверху вниз
 
-    var body = mk("Panel", w, "", { width: "100%", height: "fill-parent-flow(1.0)", flowChildren: "right" });
-    var tabs = mk("Panel", body, "", { width: "190px", height: "100%", flowChildren: "down", backgroundColor: "#0f131a", padding: "10px 8px" });
-    TABS.forEach(function (tb) {
-      menu.tabs[tb[0]] = btn(tabs, "DotaHelperTab_" + tb[0], tb[1], function () { showTab(tb[0]); },
-        { width: "100%", marginBottom: "6px", padding: "8px 10px", marginRight: "0px" }, { horizontalAlign: "left", fontSize: "16px" });
-    });
-    var content = mk("Panel", body, "DotaHelperMenuContent", {
-      width: "fill-parent-flow(1.0)", height: "100%", flowChildren: "down", overflow: "squish scroll", padding: "12px 16px"
-    });
-    content.hittest = true;
-    content.hittestchildren = true;
-    menu.foot = lbl(w, "", { fontSize: "13px", color: "#7f8898", margin: "6px 16px 8px 16px" });
-    menu.win = w;
-    menu.content = content;
+  function inRect(c, x, y, w, h, pad) {
+    pad = pad || 0;
+    return c[0] >= x - pad && c[0] <= x + w + pad && c[1] >= y - pad && c[1] <= y + h + pad;
+  }
+  // прямоугольник панели в единицах корня
+  function rectOf(p) {
+    if (!p || !p.IsValid()) return null;
+    var pos = safe(function () { return p.GetPositionWithinWindow(); }, null);
+    var w = p.actuallayoutwidth, h = p.actuallayoutheight;
+    if (!pos || !isFinite(pos.x) || !(w > 0) || !(h > 0)) return null;
+    var a = toLocal(pos.x, pos.y);
+    return [a[0], a[1], w / G.sx, h / G.sy];
   }
 
-  function footText() {
-    return keyName(S.menuKey) + " или кнопка DOTA HELPER — открыть и закрыть · консоль: " + CMD +
-      " · изменения действуют, пока открыта Dota";
+  // что под курсором в момент нажатия
+  function hitTest(cur) {
+    if (!cur) return null;
+    var i, r;
+    if (edit.on) {
+      r = rectOf(L.editBar);
+      if (r && inRect(cur, r[0], r[1], r[2], r[3])) return null;
+      for (i = 0; i < EL_Z.length; i++) {
+        var id = EL_Z[i], o = L.el[id];
+        if (!o.dhVis || !o.dhXY) continue;
+        var sz = elSize(id);
+        if (inRect(cur, o.dhXY[0], o.dhXY[1], sz[0], sz[1], 5)) return { kind: "el", id: id };
+      }
+      return null;
+    }
+    if (!menu.open || (L.pop.dhs && L.pop.dhs.visibility === "visible")) return null;
+    var cr = rectOf(menu.content);
+    if (!cr || inRect(cur, cr[0], cr[1], cr[2], cr[3])) {
+      for (i = 0; i < menu.sliders.length; i++) {
+        var s = menu.sliders[i];
+        r = rectOf(s.track);
+        if (r && inRect(cur, r[0], r[1], r[2], r[3], 2)) return { kind: "slider", sl: s };
+      }
+    }
+    var k = S.ui.menuScale / 100, m = menu.xy;
+    if (m && inRect(cur, m[0] + 214 * k, m[1], (MENU_W - 214 - 190) * k, 64 * k)) return { kind: "menu" };
+    return null;
+  }
+
+  function startDrag(kind, id, sticky) {
+    var cur = cursor();
+    if (!cur) return;
+    var xy = kind === "menu" ? (menu.xy || [0, 0]) : (L.el[id].dhXY || placeEl(id) || [0, 0]);
+    drag = { kind: kind, id: id, sticky: sticky, moved: false, ox: cur[0] - xy[0], oy: cur[1] - xy[1],
+      sx: cur[0], sy: cur[1], pickedAt: wall(), dropOnRelease: false };
+  }
+
+  function moveDrag(cur) {
+    if (!cur || !drag) return;
+    if (drag.kind === "slider") { drag.sl.setFromCursor(); return; }
+    if (Math.abs(cur[0] - drag.sx) + Math.abs(cur[1] - drag.sy) > 3) drag.moved = true;
+    if (!drag.moved && !drag.sticky) return;
+    var rs = rootSize(), id = drag.id, sz = id === "menu" ? menuSize() : elSize(id);
+    var x = cur[0] - drag.ox, y = cur[1] - drag.oy;
+    if (S.ui.snap && id !== "menu") {
+      var m = 16, d = 12;
+      [m, rs[0] - sz[0] - m, (rs[0] - sz[0]) / 2].forEach(function (t) { if (Math.abs(x - t) < d) x = t; });
+      [m, rs[1] - sz[1] - m, (rs[1] - sz[1]) / 2].forEach(function (t) { if (Math.abs(y - t) < d) y = t; });
+    }
+    var xy = fitXY(x, y, sz, rs);
+    S.ui.pos[id] = [Math.round(xy[0] / rs[0] * 10000) / 10000, Math.round(xy[1] / rs[1] * 10000) / 10000];
+    if (id === "menu") placeMenu(); else placeEl(id);
+  }
+
+  function endDrag() {
+    if (!drag) return;
+    justDropped = { id: drag.id, t: wall() };
+    var kind = drag.kind;
+    drag = null;
+    if (kind === "slider") changed(); else save();
+  }
+
+  function inputStep(now, cur) {
+    var down = !!safe(function () { return GameUI.IsMouseDown(0); }, false);
+    var pressed = down && !FX.down0, released = !down && FX.down0;
+    FX.down0 = down;
+    if (pressed) {
+      if (drag && drag.sticky) drag.dropOnRelease = true;
+      else if (!drag) {
+        var h = hitTest(cur);
+        if (h && h.kind === "slider") { drag = { kind: "slider", id: "slider", sl: h.sl }; h.sl.setFromCursor(); }
+        else if (h && h.kind === "el") startDrag("el", h.id, false);
+        else if (h && h.kind === "menu") startDrag("menu", "menu", false);
+      }
+    }
+    if (!drag) return;
+    moveDrag(cur);
+    if (released) {
+      if (drag.kind !== "el" || drag.moved || drag.dropOnRelease) endDrag();
+      else { drag.sticky = true; drag.pickedAt = now; }
+    }
+  }
+
+  // клик по рамке окна в режиме расположения
+  function handleClick(id) {
+    var now = wall();
+    if (justDropped && justDropped.id === id && now - justDropped.t < 0.4) return;
+    if (!drag) { startDrag("el", id, true); return; }
+    if (drag.kind !== "el") return;
+    if (drag.id !== id) { endDrag(); return; }
+    if (!drag.sticky) {
+      if (drag.moved) endDrag();
+      else { drag.sticky = true; drag.pickedAt = now; }
+      return;
+    }
+    if (now - drag.pickedAt < 0.4) return;
+    endDrag();
+  }
+
+  // ---------------- режим расположения ----------------
+  var edit = { on: false, fromMenu: false };
+
+  function buildEdit() {
+    L.edit = mk("Panel", root, "DotaHelperEdit", { width: "100%", height: "100%", visibility: "collapse" });
+    L.guideV = mk("Panel", L.edit, "", { width: "1px", height: "100%", horizontalAlign: "center" });
+    L.guideH = mk("Panel", L.edit, "", { width: "100%", height: "1px", verticalAlign: "center" });
+    L.handles = {};
+    ELEMENTS.forEach(function (d) {
+      var h = btn(L.edit, "DHh_" + d.id, { borderRadius: "10px", visibility: "collapse" }, function () { handleClick(d.id); },
+        { nohover: true, silent: true, hint: "", hover: function (b, over) { b.dhOver = over; } });
+      var tag = mk("Panel", h, "", { marginLeft: "6px", marginTop: "6px", padding: "2px 7px", borderRadius: "5px" });
+      lbl(tag, d.name, { fontSize: "11px", fontWeight: "bold", color: T.ink });
+      h.dhTag = tag;
+      L.handles[d.id] = h;
+    });
+    var bar = L.editBar = mk("Panel", L.edit, "DotaHelperEditBar", { horizontalAlign: "center", marginTop: "110px", flowChildren: "right",
+      padding: "12px 14px 12px 18px", borderRadius: "12px", backgroundColor: al(T.bg, 0.97), border: "1px solid " + T.line2,
+      boxShadow: "#000000d0 0px 10px 36px 0px" });
+    bar.hittest = true;
+    var tl = mk("Panel", bar, "", { flowChildren: "down", verticalAlign: "center", marginRight: "18px" });
+    lbl(tl, "Расположение элементов", { fontSize: "16px", fontWeight: "bold", color: T.text });
+    lbl(tl, "Зажми окно и тяни. Или кликни по окну, веди мышь и кликни ещё раз.", { fontSize: "12px", color: T.sub, marginTop: "2px" });
+    L.snapBtn = pill(bar, "", function () { S.ui.snap = !S.ui.snap; save(); paintEdit(); }, "ghost", "DotaHelperEditSnap");
+    pill(bar, "Сбросить", resetPositions, "ghost", "DotaHelperEditReset");
+    pill(bar, "Готово", function () { setEdit(false); }, "accent", "DotaHelperEditDone", { marginRight: "0px" });
+  }
+
+  function paintEdit() {
+    if (!L.edit) return;
+    ss(L.guideV, "backgroundColor", al(acc(), 0.25));
+    ss(L.guideH, "backgroundColor", al(acc(), 0.25));
+    txt(L.snapBtn.dhLabel, "Привязка: " + (S.ui.snap ? "вкл" : "выкл"));
+    for (var id in L.handles) ss(L.handles[id].dhTag, "backgroundColor", acc());
+  }
+
+  function editStep() {
+    ELEMENTS.forEach(function (d) {
+      var h = L.handles[d.id], o = L.el[d.id];
+      var vis = !!(o.dhVis && o.dhXY);
+      ss(h, "visibility", vis ? "visible" : "collapse");
+      if (!vis) return;
+      var sz = elSize(d.id), xy = o.dhXY, act = !!(drag && drag.kind === "el" && drag.id === d.id);
+      ss(h, "position", (xy[0] - 5).toFixed(1) + "px " + (xy[1] - 5).toFixed(1) + "px 0px");
+      ss(h, "width", (sz[0] + 10).toFixed(1) + "px");
+      ss(h, "height", (sz[1] + 10).toFixed(1) + "px");
+      ss(h, "border", (act ? "2px solid " : "1px dashed ") + acc());
+      ss(h, "backgroundColor", al(acc(), act ? 0.16 : (h.dhOver ? 0.12 : 0.06)));
+      ss(h, "boxShadow", act ? al(acc(), 0.45) + " 0px 0px 18px 0px" : NOSHADOW);
+    });
+  }
+
+  function setEdit(onoff, fromMenu) {
+    onoff = !!onoff;
+    if (onoff === edit.on) return;
+    edit.on = onoff;
+    drag = null;
+    if (onoff) { edit.fromMenu = !!fromMenu; if (menu.open) closeMenu(); }
+    ss(L.edit, "visibility", onoff ? "visible" : "collapse");
+    ss(L.editDim, "visibility", onoff ? "visible" : "collapse");
+    paintEdit();
+    if (!onoff) {
+      for (var id in L.handles) ss(L.handles[id], "visibility", "collapse");
+      save();
+      if (edit.fromMenu) { edit.fromMenu = false; openMenu(); }
+    }
+  }
+
+  function resetPositions() {
+    for (var k in S.ui.pos) S.ui.pos[k] = null;
+    changed();
+  }
+
+  // ---------------- меню ----------------
+  var MENU_W = 920, MENU_H = 640;
+  var NAV = [
+    ["ОСНОВНОЕ", [["home", "Главная", "Статус матча, быстрые переключатели и пресеты"]]],
+    ["ИГРА", [["timers", "Таймеры", "Руны, отводы, стаки и другие события по игровым часам"],
+      ["roshan", "Рошан", "Рошан, Аегис и Торментор"],
+      ["enemies", "Враги", "Последнее место врагов на миникарте"],
+      ["hero", "Герой", "Подсказки про твоего героя"]]],
+    ["ВИЗУАЛ", [["interface", "Интерфейс", "Цвет, прозрачность, размер и расположение окон"],
+      ["alerts", "Оповещения", "Карточки с отсчётом и эффекты на экране"],
+      ["cursor", "Курсор", "Трейл за мышью и круги при клике"]]],
+    ["ПРОЧЕЕ", [["match", "Матч", "Что скрипт понимает об игре прямо сейчас"],
+      ["accept", "Авто-принятие", "Автоматически принимать найденную игру"],
+      ["config", "Конфиг", "Клавиша меню, пресеты, сброс, о моде"]]]
+  ];
+
+  function tabInfo(id) {
+    for (var i = 0; i < NAV.length; i++)
+      for (var j = 0; j < NAV[i][1].length; j++)
+        if (NAV[i][1][j][0] === id) return { id: id, name: NAV[i][1][j][1], desc: NAV[i][1][j][2], sec: NAV[i][0] };
+    return null;
+  }
+
+  function buildMenu() {
+    menu.tabs = {};
+    menu.always = [];
+    menu.paint = [];
+    var o = mk("Panel", root, "DotaHelperMenu", { width: "fit-children", height: "fit-children", visibility: "collapse",
+      transitionProperty: "opacity, transform", transitionDuration: "0.16s", transitionTimingFunction: "ease-out" });
+    var w = mk("Panel", o, "DotaHelperMenuWin", { width: MENU_W + "px", height: MENU_H + "px", flowChildren: "right",
+      borderRadius: "14px", border: "1px solid " + T.line2, boxShadow: "#000000e0 0px 18px 60px 0px" });
+    w.hittest = true;                // клики по пустому месту меню не уходят в игру
+    menu.win = o;
+    menu.inner = w;
+
+    // боковая панель
+    var side = mk("Panel", w, "", { width: "214px", height: "100%", flowChildren: "down", borderRadius: "14px 0px 0px 14px",
+      borderRight: "1px solid " + T.line });
+    var logo = mk("Panel", side, "", { width: "100%", height: "68px", flowChildren: "right", padding: "0px 18px" });
+    var mark = mk("Panel", logo, "", { width: "30px", height: "30px", borderRadius: "9px", verticalAlign: "center" });
+    lbl(mark, "D", { fontSize: "17px", fontWeight: "black", color: T.ink, horizontalAlign: "center", verticalAlign: "center" });
+    var nm = mk("Panel", logo, "", { flowChildren: "down", verticalAlign: "center", marginLeft: "11px" });
+    var nm1 = mk("Panel", nm, "", { flowChildren: "right" });
+    lbl(nm1, "DOTA", { fontSize: "16px", fontWeight: "black", color: T.text, letterSpacing: "2px" });
+    var nmH = lbl(nm1, "HELPER", { fontSize: "16px", fontWeight: "black", letterSpacing: "2px", marginLeft: "5px" });
+    lbl(nm, "версия " + DH_VERSION, { fontSize: "11px", color: T.dim, marginTop: "1px" });
+
+    NAV.forEach(function (sec) {
+      lbl(side, sec[0], { fontSize: "10px", fontWeight: "bold", color: T.dim, letterSpacing: "1.5px", marginTop: "10px", marginBottom: "4px", marginLeft: "24px" });
+      sec[1].forEach(function (tb) {
+        var b = btn(side, "DotaHelperTab_" + tb[0], { width: "190px", height: "32px", marginLeft: "12px", marginBottom: "2px", borderRadius: "8px" },
+          function () { showTab(tb[0]); }, { nohover: true, hint: tb[2], hover: function (bb, over) { bb.dhOver = over; paintNav(); } });
+        b.dhBar = mk("Panel", b, "", { width: "3px", height: "16px", borderRadius: "2px", verticalAlign: "center" });
+        b.dhLabel = lbl(b, tb[1], { fontSize: "14px", verticalAlign: "center", marginLeft: "16px" });
+        menu.tabs[tb[0]] = b;
+      });
+    });
+    mk("Panel", side, "", { width: "100%", height: "fill-parent-flow(1.0)" });
+
+    // карточка игрока внизу боковой панели
+    var card = mk("Panel", side, "", { width: "190px", height: "50px", marginLeft: "12px", marginBottom: "10px", borderRadius: "10px",
+      backgroundColor: T.card, border: "1px solid " + T.line, flowChildren: "right", padding: "0px 10px" });
+    var av = mk("Image", card, "", { width: "32px", height: "32px", borderRadius: "8px", verticalAlign: "center", backgroundColor: T.card2 });
+    scaleImg(av);
+    var ct = mk("Panel", card, "", { flowChildren: "down", verticalAlign: "center", marginLeft: "10px", width: "124px" });
+    var cn = lbl(ct, "", { fontSize: "13px", fontWeight: "bold", color: T.text, width: "100%", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+    var cs = lbl(ct, "", { fontSize: "11px", color: T.sub, width: "100%" });
+    menu.always.push(function () {
+      var hero = myHero(), unit = hero > 0 ? Entities.GetUnitName(hero) : "";
+      if (unit && av.dhUnit !== unit) { av.dhUnit = unit; safe(function () { av.SetImage(heroIcon(unit)); }); }
+      txt(cn, unit ? heroDisplayName(unit) : "Герой не выбран");
+      txt(cs, (M.team === 2 ? "Свет" : M.team === 3 ? "Тьма" : "Зритель") + " · " + (M.clock === null ? (STAGES[M.state] || "—") : fmt(M.clock)));
+    });
+
+    // основная часть
+    var main = mk("Panel", w, "", { width: "fill-parent-flow(1.0)", height: "100%", flowChildren: "down" });
+    var head = btn(main, "DotaHelperMenuHead", { width: "100%", height: "64px", flowChildren: "right", padding: "0px 16px 0px 24px",
+      borderBottom: "1px solid " + T.line }, null,
+      { nohover: true, hint: "Зажми заголовок и тяни, чтобы передвинуть меню" });
+    var ht = mk("Panel", head, "", { flowChildren: "down", verticalAlign: "center" });
+    menu.title = lbl(ht, "", { fontSize: "20px", fontWeight: "bold", color: T.text });
+    menu.crumb = lbl(ht, "", { fontSize: "12px", color: T.sub, marginTop: "2px" });
+    spacer(head);
+    hintCur = "Перетащить окна HUD мышью";
+    pill(head, "Расположение", function () { setEdit(true, true); }, "ghost", "DotaHelperMenuLayout");
+    hintCur = "";
+    var x = btn(head, "DotaHelperMenuClose", { width: "32px", height: "32px", borderRadius: "8px", backgroundColor: T.card2,
+      border: "1px solid " + T.line2, verticalAlign: "center" }, closeMenu, { hint: "Закрыть меню" });
+    cross(x, T.sub);
+
+    var content = mk("Panel", main, "DotaHelperMenuContent", { width: "100%", height: "fill-parent-flow(1.0)", flowChildren: "down",
+      overflow: "squish scroll", padding: "16px 18px 4px 18px" });
+    content.hittest = true;
+    menu.content = content;
+
+    var foot = mk("Panel", main, "", { width: "100%", height: "36px", flowChildren: "right", padding: "0px 18px 0px 24px",
+      borderTop: "1px solid " + T.line });
+    var hd = mk("Panel", foot, "", { width: "6px", height: "6px", borderRadius: "3px", verticalAlign: "center" });
+    menu.hint = lbl(foot, "", { fontSize: "12px", color: T.sub, verticalAlign: "center", marginLeft: "10px", width: "fill-parent-flow(1.0)",
+      textOverflow: "ellipsis", whiteSpace: "nowrap" });
+    menu.foot = lbl(foot, footText(), { fontSize: "11px", color: T.dim, verticalAlign: "center", marginLeft: "12px" });
+
+    menu.paint.push(function () {
+      ss(mark, "backgroundColor", acc());
+      ss(mark, "boxShadow", al(acc(), 0.6) + " 0px 0px 14px 0px");
+      ss(nmH, "color", acc());
+      ss(hd, "backgroundColor", acc());
+      ss(hd, "boxShadow", acc() + " 0px 0px 6px 0px");
+      ss(w, "backgroundColor", al(T.bg, S.ui.menuOpacity / 100));
+      ss(side, "backgroundColor", al(T.side, Math.min(1, S.ui.menuOpacity / 100 + 0.02)));
+    });
+  }
+
+  function footText() { return keyName(S.menuKey) + " — открыть и закрыть"; }
+  function setHint(t) { if (menu.hint) txt(menu.hint, t || "Наведи на настройку — здесь появится подсказка"); }
+
+  function paintNav() {
+    for (var k in menu.tabs) {
+      var b = menu.tabs[k], act = k === menu.tab;
+      ss(b, "backgroundColor", act ? al(acc(), 0.13) : (b.dhOver ? "#ffffff0a" : "#00000000"));
+      ss(b.dhBar, "backgroundColor", act ? acc() : "#00000000");
+      ss(b.dhBar, "boxShadow", act ? acc() + " 0px 0px 8px 0px" : NOSHADOW);
+      ss(b.dhLabel, "color", act ? "#ffffff" : (b.dhOver ? T.text : T.sub));
+      ss(b.dhLabel, "fontWeight", act ? "bold" : "normal");
+    }
+  }
+  function paintMenu() { (menu.paint || []).forEach(function (f) { f(); }); paintNav(); }
+
+  function menuSize() {
+    var k = S.ui.menuScale / 100;
+    return sizeOf(menu.win, MENU_W * k, MENU_H * k, 1);
+  }
+  function placeMenu() {
+    if (!menu.win) return;
+    var rs = rootSize(), sz = menuSize(), p = S.ui.pos.menu;
+    var xy = p && p.length === 2 ? [p[0] * rs[0], p[1] * rs[1]] : [(rs[0] - sz[0]) / 2, (rs[1] - sz[1]) / 2];
+    xy = fitXY(xy[0], xy[1], sz, rs);
+    ss(menu.win, "position", xy[0].toFixed(1) + "px " + xy[1].toFixed(1) + "px 0px");
+    menu.xy = xy;
   }
 
   function openMenu() {
     if (!menu.win || !menu.win.IsValid()) return;
+    if (edit.on) { edit.fromMenu = false; setEdit(false); }
     menu.open = true;
+    menu.win.style.opacity = "0";
+    menu.win.style.transform = "translateY(14px)";
     menu.win.style.visibility = "visible";
+    placeMenu();
     showTab(menu.tab);
+    menu.always.forEach(function (f) { try { f(); } catch (e) { logErr("меню", e); } });
+    $.Schedule(0.03, function () {
+      if (menu.open && menu.win.IsValid()) { menu.win.style.opacity = "1"; menu.win.style.transform = "translateY(0px)"; }
+    });
   }
   function closeMenu() {
     menu.open = false;
     menu.live = [];
+    closePop();
+    if (drag && drag.kind !== "el") drag = null;
     if (menu.win && menu.win.IsValid()) menu.win.style.visibility = "collapse";
   }
   function toggleMenu() { if (menu.open) closeMenu(); else openMenu(); }
 
-  function clearContent() {
-    var c = menu.content;
-    if (has(c, "RemoveAndDeleteChildren")) c.RemoveAndDeleteChildren();
-    else if (has(c, "Children")) c.Children().forEach(function (ch) { ch.DeleteAsync(0); });
-  }
-
   function showTab(id) {
+    var info = tabInfo(id);
+    if (!info) { id = "home"; info = tabInfo(id); }
     menu.tab = id;
     menu.live = [];
-    for (var k in menu.tabs) {
-      menu.tabs[k].style.backgroundColor = k === id ? "#1565c0" : "#262c38";
+    menu.ctl = [];
+    menu.sliders = [];
+    if (drag && drag.kind === "slider") drag = null;
+    closePop();
+    paintNav();
+    txt(menu.title, info.name);
+    txt(menu.crumb, info.sec.charAt(0) + info.sec.substr(1).toLowerCase() + "  ·  " + info.desc);
+    clearKids(menu.content);
+    var row = mk("Panel", menu.content, "", { width: "100%", flowChildren: "right" });
+    var a = mk("Panel", row, "", { width: "fill-parent-flow(1.0)", flowChildren: "down" });
+    mk("Panel", row, "", { width: "14px", height: "1px" });
+    var b = mk("Panel", row, "", { width: "fill-parent-flow(1.0)", flowChildren: "down" });
+    sink = menu.ctl;
+    try { TABF[id](a, b); } catch (e) { logErr("меню " + id, e); }
+    sink = paint;
+    hintCur = "";
+    setHint("");
+  }
+
+  function changed() {
+    save();
+    applyLayout();
+    registerHotkey();
+    (menu.ctl || []).forEach(function (f) { try { f(); } catch (e) { logErr("меню", e); } });
+  }
+
+  function getP(path) {
+    var o = S, ks = path.split(".");
+    for (var i = 0; i < ks.length; i++) { if (o === null || o === undefined) return undefined; o = o[ks[i]]; }
+    return o;
+  }
+  function setP(path, v) {
+    var o = S, ks = path.split(".");
+    for (var i = 0; i < ks.length - 1; i++) o = o[ks[i]];
+    o[ks[ks.length - 1]] = v;
+  }
+  function cid(prefix, path) { return path ? prefix + path.replace(/\./g, "_") : ""; }
+
+  // ---------------- элементы меню ----------------
+  // группа: карточка с заголовком; opt.color — цветная точка, opt.path — переключатель в заголовке
+  function group(col, title, opt) {
+    opt = opt || {};
+    var g = mk("Panel", col, "", { width: "100%", flowChildren: "down", backgroundColor: T.card, border: "1px solid " + T.line,
+      borderRadius: "10px", marginBottom: "14px", padding: "0px 14px 8px 14px" });
+    var h = mk("Panel", g, "", { width: "100%", height: "40px", flowChildren: "right" });
+    if (opt.color) mk("Panel", h, "", { width: "8px", height: "8px", borderRadius: "4px", backgroundColor: opt.color, verticalAlign: "center",
+      marginRight: "9px", boxShadow: opt.color + " 0px 0px 8px 0px" });
+    lbl(h, title.toUpperCase(), { fontSize: "12px", fontWeight: "bold", color: T.sub, letterSpacing: "1px", verticalAlign: "center" });
+    if (opt.path) {
+      spacer(h);
+      hintCur = opt.hint || ("Включить или выключить: " + title.toLowerCase());
+      swc(h, function () { return getP(opt.path); }, function (v) { setP(opt.path, v); }, cid("DHc_", opt.path));
+      hintCur = "";
     }
-    clearContent();
-    var c = menu.content;
-    try {
-      ({ timers: tabTimers, visual: tabVisual, enemies: tabEnemies, hero: tabHero, match: tabMatch,
-        accept: tabAccept, about: tabAbout })[id](c);
-    } catch (e) { logErr("меню " + id, e); }
+    mk("Panel", g, "", { width: "100%", height: "1px", backgroundColor: T.line, marginBottom: "4px" });
+    return g;
   }
 
-  function changed() { save(); applyLayout(); registerHotkey(); }
-
-  // элементы меню
-  function section(c, title) {
-    lbl(c, title, { fontSize: "18px", fontWeight: "bold", color: "#4fc3f7", marginTop: "10px", marginBottom: "6px" });
+  function row(g, title, desc, stacked) {
+    var r = mk("Panel", g, "", { width: "100%", flowChildren: stacked ? "down" : "right", padding: "7px 0px" });
+    r.hittest = true;
+    var tip = desc || title;
+    on(r, "onmouseover", function () { setHint(tip); });
+    var top = stacked ? mk("Panel", r, "", { width: "100%", flowChildren: "right" }) : r;
+    var left = mk("Panel", top, "", { width: "fill-parent-flow(1.0)", flowChildren: "down", verticalAlign: "center" });
+    var t = lbl(left, title, { fontSize: "14px", color: T.text });
+    var right = mk("Panel", top, "", { flowChildren: "right", verticalAlign: "center" });
+    hintCur = tip;
+    return { r: r, top: top, right: right, title: t };
   }
-  function para(c, text) { lbl(c, text, { fontSize: "14px", color: "#9aa3b2", marginBottom: "8px", width: "100%" }); }
-  function srow(c, title, hint) {
-    var r = mk("Panel", c, "", { width: "100%", height: "fit-children", flowChildren: "right", marginBottom: "6px",
-      padding: "7px 10px", backgroundColor: "#151a23", borderRadius: "4px" });
-    var tl = mk("Panel", r, "", { width: "290px", height: "fit-children", flowChildren: "down", verticalAlign: "center" });
-    lbl(tl, title, { fontSize: "16px", color: "#e8ecf3" });
-    if (hint) lbl(tl, hint, { fontSize: "12px", color: "#7f8898" });
-    return mk("Panel", r, "", { width: "fill-parent-flow(1.0)", height: "fit-children", flowChildren: "right", verticalAlign: "center" });
-  }
-  function small(ctl, text) { lbl(ctl, text, { fontSize: "13px", color: "#9aa3b2", verticalAlign: "center", marginRight: "6px", marginLeft: "4px" }); }
 
-  function ctlToggle(ctl, get, set) {
-    var b = btn(ctl, "", "", function () { set(!get()); changed(); refresh(); }, { width: "82px" });
+  function para(g, text) {
+    return lbl(g, text, { fontSize: "12px", color: T.sub, width: "100%", marginTop: "5px", marginBottom: "6px" });
+  }
+
+  function kv(g, key, fn) {
+    var r = mk("Panel", g, "", { width: "100%", flowChildren: "right", padding: "5px 0px" });
+    lbl(r, key, { fontSize: "13px", color: T.sub, width: "fill-parent-flow(1.0)", verticalAlign: "center" });
+    var v = lbl(r, "", { fontSize: "13px", fontWeight: "bold", color: T.text, verticalAlign: "center", textAlign: "right" });
+    var f = function () { txt(v, String(fn())); };
+    f();
+    menu.live.push(f);
+    return v;
+  }
+
+  // переключатель-«таблетка»
+  function swc(parent, get, set, id) {
+    var b = btn(parent, id, { width: "38px", height: "20px", borderRadius: "10px", verticalAlign: "center",
+      transitionProperty: "background-color, box-shadow", transitionDuration: "0.15s" },
+      function () { set(!get()); changed(); refresh(); }, { nohover: true });
+    var knob = mk("Panel", b, "", { width: "14px", height: "14px", borderRadius: "7px", verticalAlign: "center", marginLeft: "3px",
+      transitionProperty: "transform, background-color", transitionDuration: "0.15s", boxShadow: "#00000080 0px 1px 3px 0px" });
     function refresh() {
-      var on = !!get();
-      b.dhLabel.text = on ? "ВКЛ" : "ВЫКЛ";
-      b.style.backgroundColor = on ? "#2e7d32" : "#3a3f4b";
+      var v = !!get();
+      ss(b, "backgroundColor", v ? acc() : T.off);
+      ss(b, "boxShadow", v ? al(acc(), 0.45) + " 0px 0px 10px 0px" : NOSHADOW);
+      ss(knob, "transform", v ? "translateX(18px)" : "translateX(0px)");
+      ss(knob, "backgroundColor", v ? "#ffffff" : "#9aa3b2");
     }
     refresh();
+    sink.push(refresh);
+    b.dhSwitch = true;
+    return b;
+  }
+  function sw(g, title, path, desc, after) {
+    var r = row(g, title, desc);
+    var b = swc(r.right, function () { return getP(path); }, function (v) { setP(path, v); if (after) after(v); }, cid("DHc_", path));
+    hintCur = "";
+    return b;
+  }
+  function swF(g, title, get, set, desc, id) {
+    var r = row(g, title, desc);
+    var b = swc(r.right, get, set, id);
+    hintCur = "";
     return b;
   }
 
-  function ctlStep(ctl, get, set, step, min, max, show) {
-    var val;
-    function refresh() { val.text = show ? show(get()) : String(get()); }
-    btn(ctl, "", "–", function () { set(clamp(Math.round((get() - step) * 10) / 10, min, max)); changed(); refresh(); },
-      { width: "32px", padding: "4px 0px", marginRight: "2px" });
-    val = mk("Label", ctl, "", { width: "62px", fontSize: "15px", color: "#ffffff", textAlign: "center", verticalAlign: "center", fontWeight: "bold" });
-    btn(ctl, "", "+", function () { set(clamp(Math.round((get() + step) * 10) / 10, min, max)); changed(); refresh(); },
-      { width: "32px", padding: "4px 0px", marginLeft: "2px" });
-    refresh();
-  }
-
-  function ctlChoice(ctl, options, get, set, swatch) {
-    var bs = options.map(function (o) {
-      return btn(ctl, "", swatch ? "" : o[1], function () { set(o[0]); changed(); refresh(); },
-        swatch ? { width: "28px", height: "26px", backgroundColor: o[0], padding: "0px", marginRight: "4px" } : { marginRight: "4px" });
-    });
+  // ползунок: клик или перетаскивание по дорожке, стрелки — шаг
+  function sl(g, title, path, min, max, step, show, desc, get, set) {
+    get = get || function () { return getP(path); };
+    set = set || function (v) { setP(path, v); };
+    show = show || String;
+    var r = row(g, title, desc, true);
+    var o = {};
+    function setVal(v) {
+      v = clamp(Math.round(v / step) * step, min, max);
+      v = Math.round(v * 1000) / 1000;
+      if (v !== get()) { set(v); save(); applyLayout(); }
+      refresh();
+    }
+    var minus = btn(r.right, cid("DHm_", path), { width: "18px", height: "18px", borderRadius: "5px", verticalAlign: "center" },
+      function () { setVal(get() - step); changed(); }, { silent: true });
+    chevron(minus, "left", T.sub, 5).style.horizontalAlign = "center";
+    var val = lbl(r.right, "", { fontSize: "13px", fontWeight: "bold", verticalAlign: "center", textAlign: "center", minWidth: "44px", marginLeft: "2px", marginRight: "2px" });
+    var plus = btn(r.right, cid("DHp_", path), { width: "18px", height: "18px", borderRadius: "5px", verticalAlign: "center" },
+      function () { setVal(get() + step); changed(); }, { silent: true });
+    chevron(plus, "right", T.sub, 5).style.horizontalAlign = "center";
+    var track = btn(r.r, cid("DHs_", path), { width: "100%", height: "18px", marginTop: "5px", padding: "0px 7px" },
+      function () { o.setFromCursor(); changed(); },
+      { nohover: true, silent: true, hover: function (b, over) { b.dhOver = over; refresh(); } });
+    mk("Panel", track, "", { width: "100%", height: "4px", borderRadius: "2px", backgroundColor: T.off, verticalAlign: "center" });
+    var fill = mk("Panel", track, "", { width: "0%", height: "4px", borderRadius: "2px", verticalAlign: "center" });
+    var kw = mk("Panel", track, "", { width: "100%", height: "100%", flowChildren: "right" });
+    var sp = mk("Panel", kw, "", { width: "0%", height: "1px" });
+    var knob = mk("Panel", kw, "", { width: "14px", height: "14px", borderRadius: "7px", backgroundColor: "#ffffff", marginLeft: "-7px", verticalAlign: "center" });
+    o.track = track;
+    menu.sliders.push(o);
+    o.setFromCursor = function () {
+      var c = safe(function () { return GameUI.GetCursorPosition(); }, null);
+      var pos = safe(function () { return track.GetPositionWithinWindow(); }, null);
+      var w = track.actuallayoutwidth, sc = track.actualuiscale_x > 0 ? track.actualuiscale_x : G.sx;
+      if (!c || !pos || !(w > 0)) return;
+      var pad = 7 * sc, f = clamp((c[0] - pos.x - pad) / Math.max(1, w - 2 * pad), 0, 1);
+      setVal(min + f * (max - min));
+    };
     function refresh() {
-      bs.forEach(function (b, i) {
-        var on = options[i][0] === get();
-        if (swatch) b.style.border = on ? "2px solid #ffffff" : "2px solid #00000000";
-        else b.style.backgroundColor = on ? "#1565c0" : "#262c38";
-      });
+      var v = get(), f = clamp((v - min) / Math.max(1e-9, max - min), 0, 1), pc = (f * 100).toFixed(1) + "%";
+      txt(val, show(v));
+      ss(val, "color", acc());
+      ss(fill, "width", pc);
+      ss(sp, "width", pc);
+      ss(fill, "backgroundColor", acc());
+      ss(fill, "boxShadow", al(acc(), 0.5) + " 0px 0px 6px 0px");
+      ss(knob, "border", "3px solid " + acc());
+      var big = track.dhOver || (drag && drag.sl === o);
+      ss(knob, "boxShadow", big ? al(acc(), 0.6) + " 0px 0px 10px 1px" : "#00000080 0px 1px 3px 0px");
     }
     refresh();
+    sink.push(refresh);
+    hintCur = "";
+    return o;
   }
 
-  function ctlButton(ctl, text, fn, color, rebuild) {
-    return btn(ctl, "", text, function () { fn(); if (rebuild && menu.open) showTab(menu.tab); },
-      { backgroundColor: color || "#37474f", marginBottom: "4px" });
+  // выпадающий список
+  function cbc(parent, options, get, set, id, width) {
+    width = width || 160;
+    var b = btn(parent, id, { width: width + "px", height: "28px", borderRadius: "7px", padding: "0px 10px", verticalAlign: "center",
+      backgroundColor: T.card2, border: "1px solid " + T.line2 },
+      function () { openDrop(b, options, get, function (v) { set(v); changed(); refresh(); }); });
+    var l = lbl(b, "", { fontSize: "13px", color: T.text, verticalAlign: "center", width: (width - 34) + "px", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+    var ch = chevron(b, "down", T.sub, 6);
+    ch.style.horizontalAlign = "right";
+    ch.style.marginRight = "2px";
+    ch.style.marginTop = "-3px";
+    function refresh() {
+      var v = get(), t = String(v);
+      options.forEach(function (op) { if (op[0] === v) t = op[1]; });
+      txt(l, t);
+    }
+    refresh();
+    sink.push(refresh);
+    b.dhLabel = l;
+    return b;
+  }
+  function cb(g, title, path, options, desc, width) {
+    var r = row(g, title, desc);
+    var b = cbc(r.right, options, function () { return getP(path); }, function (v) { setP(path, v); }, cid("DHc_", path), width);
+    hintCur = "";
+    return b;
   }
 
-  function live(c, fn) { var l = lbl(c, "", { fontSize: "15px", color: "#e8ecf3", marginBottom: "3px" }); var f = function () { l.text = fn(); }; f(); menu.live.push(f); return l; }
+  // цвет: квадратик, по клику палитра
+  function colr(g, title, path, desc) {
+    var r = row(g, title, desc);
+    var b = btn(r.right, cid("DHc_", path), { width: "46px", height: "22px", borderRadius: "6px", verticalAlign: "center", border: "1px solid #ffffff30" },
+      function () { openColors(b, function () { return getP(path); }, function (v) { setP(path, v); changed(); refresh(); }); });
+    function refresh() {
+      ss(b, "backgroundColor", getP(path));
+      ss(b, "boxShadow", al(getP(path), 0.5) + " 0px 0px 9px 0px");
+    }
+    refresh();
+    sink.push(refresh);
+    hintCur = "";
+    return b;
+  }
 
-  // ---- вкладки ----
-  function tabTimers(c) {
-    para(c, "Карточка появляется заранее, в момент события по краям экрана вспыхивает цвет, на руны идёт большой отсчёт 3-2-1. Время в минутах игровых часов. Тайминги в Dota меняются от патча к патчу: если что-то не совпадает, поправь здесь.");
-    DH_TIMER_DEFS.forEach(function (d) {
-      var t = S.timers[d.id];
-      var box = mk("Panel", c, "", { width: "100%", height: "fit-children", flowChildren: "down", marginBottom: "6px",
-        padding: "7px 10px", backgroundColor: "#151a23", borderRadius: "4px", borderLeft: "4px solid " + d.color });
-      var top = mk("Panel", box, "", { width: "100%", height: "fit-children", flowChildren: "right" });
-      lbl(top, d.label, { fontSize: "16px", color: "#e8ecf3", width: "260px", verticalAlign: "center" });
-      ctlToggle(top, function () { return t.on; }, function (v) { t.on = v; });
-      small(top, "звук");
-      ctlToggle(top, function () { return t.sound; }, function (v) { t.sound = v; });
-      if (d.hint) small(top, d.hint);
-      var bot = mk("Panel", box, "", { width: "100%", height: "fit-children", flowChildren: "right", marginTop: "4px" });
-      small(bot, "заранее");
-      ctlStep(bot, function () { return t.lead; }, function (v) { t.lead = v; }, 1, 0, 120, function (v) { return v + " с"; });
-      small(bot, t.interval > 0 ? "первый" : "время");
-      ctlStep(bot, function () { return t.start; }, function (v) { t.start = v; }, 15, 0, 5400, fmt);
-      if (t.interval > 0) {
-        small(bot, "каждые");
-        ctlStep(bot, function () { return t.interval; }, function (v) { t.interval = v; }, 15, 15, 3600, fmt);
-      }
+  // ряд кнопок: [[текст, функция, вид, id, перестроить вкладку]]
+  function bt(g, list) {
+    var r = mk("Panel", g, "", { width: "100%", flowChildren: "right-wrap", paddingTop: "6px", paddingBottom: "4px" });
+    list.forEach(function (x) {
+      var b = pill(r, x[0], function () { x[1](); if (x[4] && menu.open) showTab(menu.tab); }, x[2], x[3]);
+      b.style.marginBottom = "6px";
     });
-
-    section(c, "Рошан и Торментор");
-    var r1 = srow(c, "Таймер Рошана", "событие от игры или кнопка «Рошан убит»");
-    ctlToggle(r1, function () { return S.roshan.on; }, function (v) { S.roshan.on = v; });
-    var r2 = srow(c, "Возрождение Рошана", "от и до после смерти");
-    ctlStep(r2, function () { return S.roshan.min; }, function (v) { S.roshan.min = v; }, 15, 60, 1800, fmt);
-    small(r2, "–");
-    ctlStep(r2, function () { return S.roshan.max; }, function (v) { S.roshan.max = v; }, 15, 60, 1800, fmt);
-    var r3 = srow(c, "Аегис исчезает через");
-    ctlStep(r3, function () { return S.roshan.aegis; }, function (v) { S.roshan.aegis = v; }, 15, 60, 900, fmt);
-    var r4 = srow(c, "Торментор возрождается через", "после убийства (событие от игры или кнопка)");
-    ctlStep(r4, function () { return S.roshan.tormentor; }, function (v) { S.roshan.tormentor = v; }, 30, 60, 1800, fmt);
-    var r5 = srow(c, "Вручную");
-    ctlButton(r5, "Рошан убит сейчас", function () { roshanKilled(M.clock, true); }, "#5d2a2a");
-    ctlButton(r5, "Сбросить Рошана", roshanReset);
-    ctlButton(r5, "Торментор убит", function () { tormentorKilled(M.clock); }, "#2f3570");
-
-    section(c, "Общее");
-    var g1 = srow(c, "Звуки", "все звуки мода");
-    ctlToggle(g1, function () { return S.sound; }, function (v) { S.sound = v; });
-    var g2 = srow(c, "Таймеры на любых картах", "по умолчанию на кастомках выключены");
-    ctlToggle(g2, function () { return S.allMaps; }, function (v) { S.allMaps = v; });
+    return r;
   }
 
-  function tabVisual(c) {
-    section(c, "Мышь");
-    var t1 = srow(c, "Трейл за курсором");
-    ctlChoice(t1, TRAILS, function () { return S.fx.trail; }, function (v) { S.fx.trail = v; });
-    var t2 = srow(c, "Длина и размер трейла");
-    ctlStep(t2, function () { return S.fx.trailLen; }, function (v) { S.fx.trailLen = v; }, 2, 4, 40);
-    ctlStep(t2, function () { return S.fx.trailSize; }, function (v) { S.fx.trailSize = v; }, 1, 4, 32, function (v) { return v + " px"; });
-    var t3 = srow(c, "Цвет", "для радуги не важен");
-    ctlChoice(t3, COLORS.map(function (x) { return [x, x]; }), function () { return S.fx.trailColor; }, function (v) { S.fx.trailColor = v; }, true);
-    var t4 = srow(c, "Круги при клике", "левая кнопка цветом трейла, правая зелёным");
-    ctlToggle(t4, function () { return S.fx.ripples; }, function (v) { S.fx.ripples = v; });
-
-    section(c, "Экран");
-    var e1 = srow(c, "Вспышка по краям при спавне руны");
-    ctlToggle(e1, function () { return S.fx.edgeFlash; }, function (v) { S.fx.edgeFlash = v; });
-    var e2 = srow(c, "Большой отсчёт 3-2-1 перед руной");
-    ctlToggle(e2, function () { return S.fx.bigCountdown; }, function (v) { S.fx.bigCountdown = v; });
-    var e3 = srow(c, "Эффект убийства", "золотая вспышка, серии ДВОЙНОЕ / ТРОЙНОЕ");
-    ctlToggle(e3, function () { return S.fx.killFx; }, function (v) { S.fx.killFx = v; });
-    var e4 = srow(c, "Эффект смерти и нового уровня");
-    ctlToggle(e4, function () { return S.fx.deathFx; }, function (v) { S.fx.deathFx = v; });
-    ctlToggle(e4, function () { return S.fx.levelFx; }, function (v) { S.fx.levelFx = v; });
-    var e5 = srow(c, "Проверить эффекты");
-    ctlButton(e5, "Вспышка", function () { flash("#b388ff", 0.9, 1); });
-    ctlButton(e5, "Отсчёт", function () { centerFx("3", "#f5c542", 0.9, 120); });
-    ctlButton(e5, "Убийство", function () { onKill(1); });
-    ctlButton(e5, "Карточка", function () { note("test@" + wall(), "Проверка карточки", "так выглядит оповещение", "#4fc3f7", 3); });
-
-    section(c, "Расположение");
-    var p1 = srow(c, "Панель таймеров слева");
-    ctlToggle(p1, function () { return S.ui.panel; }, function (v) { S.ui.panel = v; });
-    var p2 = srow(c, "Строк в панели и высота", "высота в % от верха экрана");
-    ctlStep(p2, function () { return S.ui.panelRows; }, function (v) { S.ui.panelRows = v; }, 1, 1, 10);
-    ctlStep(p2, function () { return S.ui.panelTop; }, function (v) { S.ui.panelTop = v; }, 2, 4, 80, function (v) { return v + "%"; });
-    var p3 = srow(c, "Карточки");
-    ctlChoice(p3, [["right", "Справа"], ["left", "Слева"]], function () { return S.ui.cardsSide; }, function (v) { S.ui.cardsSide = v; });
-    ctlStep(p3, function () { return S.ui.cardsTop; }, function (v) { S.ui.cardsTop = v; }, 2, 4, 80, function (v) { return v + "%"; });
-    var p4 = srow(c, "Кнопка DH, если панель скрыта");
-    ctlToggle(p4, function () { return S.ui.gearButton; }, function (v) { S.ui.gearButton = v; });
-  }
-
-  function tabEnemies(c) {
-    para(c, "Когда враг уходит в туман, на миникарте остаётся его серая иконка там, где ты видел его последним, и секундомер. Это только то, что ты уже видел: в тумане игра не присылает клиенту координаты врагов.");
-    var a1 = srow(c, "Последнее место на миникарте");
-    ctlToggle(a1, function () { return S.enemies.lastSeen; }, function (v) { S.enemies.lastSeen = v; });
-    var a2 = srow(c, "Секундомер под иконкой");
-    ctlToggle(a2, function () { return S.enemies.counter; }, function (v) { S.enemies.counter = v; });
-    var a3 = srow(c, "Убирать иконку через", "после этого место уже неактуально");
-    ctlStep(a3, function () { return S.enemies.forget; }, function (v) { S.enemies.forget = v; }, 30, 30, 900, fmt);
-    var a4 = srow(c, "Размер и прозрачность иконки");
-    ctlStep(a4, function () { return S.enemies.iconSize; }, function (v) { S.enemies.iconSize = v; }, 2, 14, 48, function (v) { return v + " px"; });
-    ctlStep(a4, function () { return S.enemies.opacity; }, function (v) { S.enemies.opacity = v; }, 10, 20, 100, function (v) { return v + "%"; });
-    var a5 = srow(c, "Список пропавших в панели");
-    ctlToggle(a5, function () { return S.enemies.list; }, function (v) { S.enemies.list = v; });
-    var a6 = srow(c, "Карточка «Нет на карте»", "если враг пропал с линии");
-    ctlToggle(a6, function () { return S.enemies.mia; }, function (v) { S.enemies.mia = v; });
-    ctlStep(a6, function () { return S.enemies.miaSec; }, function (v) { S.enemies.miaSec = v; }, 1, 3, 60, function (v) { return v + " с"; });
-
-    section(c, "Калибровка миникарты");
-    para(c, "Включи калибровку: на миникарте появятся голубые квадраты на месте вышек и зелёный на месте твоего героя. Двигай масштаб и сдвиг, пока квадраты не лягут на значки игры.");
-    live(c, function () {
-      return "Миникарта: " + (mm ? "найдена (" + Math.round(mm.w) + "×" + Math.round(mm.h) + ")" : "не найдена") +
-        " · границы карты: " + MAPB.src;
+  // фишки выбора (несколько вариантов в ряд)
+  function chips(g, path, options, desc) {
+    var r = mk("Panel", g, "", { width: "100%", flowChildren: "right-wrap", paddingTop: "6px", paddingBottom: "2px" });
+    options.forEach(function (op) {
+      hintCur = desc ? desc(op[0]) : "";
+      var b = btn(r, cid("DHk_", path) + "_" + op[0], { height: "28px", padding: "0px 12px", borderRadius: "14px", marginRight: "6px", marginBottom: "6px" },
+        function () { setP(path, op[0]); changed(); });
+      var l = lbl(b, op[1], { fontSize: "12px", verticalAlign: "center", horizontalAlign: "center" });
+      b.dhLabel = l;
+      sink.push(function () {
+        var act = getP(path) === op[0];
+        ss(b, "backgroundColor", act ? al(acc(), 0.18) : T.card2);
+        ss(b, "border", "1px solid " + (act ? acc() : T.line2));
+        ss(l, "color", act ? "#ffffff" : T.sub);
+        ss(l, "fontWeight", act ? "bold" : "normal");
+      });
     });
-    var k1 = srow(c, "Показать калибровку");
-    ctlToggle(k1, function () { return S.map.calibrate; }, function (v) { S.map.calibrate = v; });
-    var k2 = srow(c, "Масштаб по X и Y");
-    ctlStep(k2, function () { return S.map.scaleX; }, function (v) { S.map.scaleX = v; }, 1, 50, 150, function (v) { return v + "%"; });
-    ctlStep(k2, function () { return S.map.scaleY; }, function (v) { S.map.scaleY = v; }, 1, 50, 150, function (v) { return v + "%"; });
-    var k3 = srow(c, "Сдвиг вправо и вниз");
-    ctlStep(k3, function () { return S.map.offX; }, function (v) { S.map.offX = v; }, 0.5, -20, 20, function (v) { return v + "%"; });
-    ctlStep(k3, function () { return S.map.offY; }, function (v) { S.map.offY = v; }, 0.5, -20, 20, function (v) { return v + "%"; });
-    var k4 = srow(c, "Сбросить калибровку");
-    ctlButton(k4, "Сбросить", function () { S.map = clone(DH_DEFAULTS.map); S.map.calibrate = true; changed(); }, null, true);
+    hintCur = "";
+    menu.ctl.forEach(function (f) { f(); });
+  }
 
-    section(c, "Отладка");
-    var d1 = srow(c, "Показывать причину под иконкой", "чтобы проверить, как скрипт понимает видимость");
-    ctlToggle(d1, function () { return S.enemies.debug; }, function (v) { S.enemies.debug = v; });
-    live(c, function () {
+  // ---------------- всплывающие списки ----------------
+  function popAt(anchor, w, h) {
+    closePop();
+    var pos = safe(function () { return anchor.GetPositionWithinWindow(); }, null);
+    var a = pos && isFinite(pos.x) ? toLocal(pos.x, pos.y) : [0, 0];
+    var ah = anchor.actuallayoutheight > 0 ? anchor.actuallayoutheight / G.sy : 28;
+    var rs = rootSize();
+    var x = clamp(a[0], 0, Math.max(0, rs[0] - w)), y = a[1] + ah + 4;
+    if (y + h > rs[1]) y = Math.max(0, a[1] - h - 4);
+    ss(L.pop, "visibility", "visible");
+    btn(L.pop, "DotaHelperPopClose", { width: "100%", height: "100%" }, closePop, { nohover: true, silent: true, hint: "" });
+    var box = mk("Panel", L.pop, "DotaHelperPopBox", { width: w + "px", padding: "5px", borderRadius: "10px",
+      backgroundColor: T.card2, border: "1px solid " + T.line2, boxShadow: "#000000e0 0px 12px 32px 0px",
+      position: x.toFixed(1) + "px " + y.toFixed(1) + "px 0px" });
+    box.hittest = true;
+    return box;
+  }
+  function closePop() {
+    if (!L.pop) return;
+    clearKids(L.pop);
+    ss(L.pop, "visibility", "collapse");
+  }
+
+  function openDrop(anchor, options, get, pick) {
+    var w = Math.max(170, anchor.actuallayoutwidth > 0 ? anchor.actuallayoutwidth / G.sx : 170);
+    var box = popAt(anchor, w, options.length * 30 + 10);
+    box.style.flowChildren = "down";
+    var cur = get();
+    options.forEach(function (op) {
+      var sel = op[0] === cur;
+      var it = btn(box, "DHopt_" + op[0], { width: "100%", height: "30px", borderRadius: "6px", padding: "0px 10px", flowChildren: "right",
+        backgroundColor: sel ? al(acc(), 0.15) : "#00000000" }, function () { closePop(); pick(op[0]); },
+        { nohover: true, hint: "", hover: function (b, over) { if (!sel) ss(b, "backgroundColor", over ? "#ffffff0d" : "#00000000"); } });
+      lbl(it, op[1], { fontSize: "13px", color: sel ? acc() : T.text, fontWeight: sel ? "bold" : "normal", verticalAlign: "center", width: "fill-parent-flow(1.0)" });
+      if (sel) mk("Panel", it, "", { width: "6px", height: "6px", borderRadius: "3px", backgroundColor: acc(), verticalAlign: "center",
+        boxShadow: acc() + " 0px 0px 6px 0px" });
+    });
+  }
+
+  var PALETTE = ["#5b8cff", "#3ea6ff", "#00d1ff", "#00e5c0", "#3ddc97", "#a3e635",
+    "#ffd54f", "#ffb74d", "#ff8a50", "#ff5468", "#ff4081", "#e040fb",
+    "#b388ff", "#7c4dff", "#536dfe", "#90a4ae", "#cfd8dc", "#ffffff"];
+  function openColors(anchor, get, pick) {
+    var box = popAt(anchor, 6 * 30 + 10, 3 * 30 + 10);
+    box.style.flowChildren = "right-wrap";
+    var cur = String(get()).toLowerCase();
+    PALETTE.forEach(function (c) {
+      var sel = c === cur;
+      btn(box, "DHcol_" + c.substr(1), { width: "24px", height: "24px", margin: "3px", borderRadius: "7px", backgroundColor: c,
+        border: sel ? "2px solid #ffffff" : "1px solid #ffffff26", boxShadow: sel ? c + " 0px 0px 10px 0px" : NOSHADOW },
+        function () { closePop(); pick(c); }, { hint: "" });
+    });
+  }
+
+  // ---------------- пресеты ----------------
+  var PRESETS = [
+    ["min", "Минимум", "Только руны, Рошан и враги на миникарте. Без трейла и эффектов"],
+    ["std", "Стандарт", "Всё как после установки"],
+    ["all", "Всё включено", "Все таймеры, все эффекты и трейл «Радужная лента»"]
+  ];
+  function applyPreset(id) {
+    var keep = { menuKey: S.menuKey, ui: clone(S.ui), map: clone(S.map), accept: clone(S.accept) };
+    var s = loadDefaultsOnly();
+    if (id === "min") {
+      ["pull", "stack", "daynight", "lotus", "tormentor"].forEach(function (k) { s.timers[k].on = false; });
+      s.fx.trail = "off"; s.fx.ripples = false; s.fx.killFx = false; s.fx.deathFx = false; s.fx.levelFx = false;
+      s.hero.ult = false; s.hero.items = false; s.hero.midas = false; s.hero.skillPoints = false; s.hero.lhGoal = 0;
+      keep.ui.watermark = false;
+    } else if (id === "all") {
+      for (var k in s.timers) s.timers[k].on = true;
+      s.fx.trail = "rainbow"; s.fx.trailGlow = true; s.enemies.mia = true;
+      keep.ui.watermark = true; keep.ui.timers = true; keep.ui.toasts = true;
+    }
+    s.menuKey = keep.menuKey; s.ui = keep.ui; s.map = keep.map; s.accept = keep.accept;
+    S = s;
+    changed();
+  }
+  function presetGroup(col) {
+    var g = group(col, "Пресеты");
+    PRESETS.forEach(function (p) {
+      var r = row(g, p[1], p[2]);
+      lbl(r.title.GetParent(), p[2], { fontSize: "11px", color: T.dim, marginTop: "1px", width: "100%" });
+      pill(r.right, "Применить", function () { applyPreset(p[0]); if (menu.open) showTab(menu.tab); }, p[0] === "std" ? "ghost" : "ghost", "DotaHelperPreset_" + p[0],
+        { height: "26px", padding: "0px 12px", marginRight: "0px" });
+      hintCur = "";
+    });
+    return g;
+  }
+
+  function sec(v) { return v + " с"; }
+  function pct(v) { return v + "%"; }
+  function px(v) { return v + " px"; }
+  function anyOn(ids) { return ids.some(function (k) { return S.timers[k].on; }); }
+  function setAll(ids, v) { ids.forEach(function (k) { S.timers[k].on = v; }); }
+  var RUNES = ["bounty", "water", "power", "wisdom"];
+
+  // ---------------- вкладки ----------------
+  function tabHome(a, b) {
+    var g = group(a, "Статус");
+    kv(g, "Стадия", function () { return (STAGES[M.state] || ("код " + M.state)) + (M.paused ? " · пауза" : ""); });
+    kv(g, "Игровое время", function () { return M.clock === null ? "ещё не идёт" : fmt(M.clock); });
+    kv(g, "Режим", modeText);
+    kv(g, "Сторона", function () { return M.team === 2 ? "Свет" : M.team === 3 ? "Тьма" : "зритель"; });
+    kv(g, "Таймеры", function () { return timersActive() ? "работают" : "выключены на этой карте"; });
+
+    var q = group(a, "Быстрые переключатели");
+    swF(q, "Таймеры рун", function () { return anyOn(RUNES); }, function (v) { setAll(RUNES, v); }, "Все руны разом: богатства, водяные, силовая, мудрости");
+    swF(q, "Отводы и стаки", function () { return anyOn(["pull", "stack"]); }, function (v) { setAll(["pull", "stack"], v); }, "Подсказки про отвод крипов и стак лагеря");
+    sw(q, "Таймер Рошана", "roshan.on", "Окно возрождения Рошана и Аегис");
+    sw(q, "Враги на миникарте", "enemies.lastSeen", "Серая иконка там, где ты последний раз видел врага");
+    sw(q, "Оповещения", "ui.toasts", "Карточки с обратным отсчётом");
+    sw(q, "Звуки", "sound", "Все звуки мода");
+    sw(q, "Авто-принятие матча", "accept.on", "Само нажимает «Принять», когда игра найдена");
+
+    presetGroup(b);
+    var l = group(b, "Расположение");
+    para(l, "Окна таймеров, оповещения, водяной знак и отсчёт можно перетащить мышью куда угодно.");
+    bt(l, [["Переместить элементы", function () { setEdit(true, true); }, "accent", "DotaHelperEditBtn"],
+      ["Сбросить", resetPositions, "ghost"]]);
+    var h = group(b, "Подсказка");
+    para(h, "Меню: " + keyName(S.menuKey) + " или клик по заголовку окна таймеров. Если клавиша не срабатывает, в консоли Dota: bind \"" +
+      S.menuKey + "\" \"" + CMD + "\".");
+  }
+
+  function tabTimers(a, b) {
+    DH_TIMER_DEFS.forEach(function (d, i) {
+      var t = S.timers[d.id], p = "timers." + d.id;
+      var g = group(i % 2 ? b : a, d.label, { color: d.color, path: p + ".on" });
+      if (d.hint) para(g, "Подсказка показывается " + d.hint + ".");
+      sw(g, "Звук", p + ".sound", "Звук, когда появляется карточка и в момент события");
+      sl(g, "Предупредить за", p + ".lead", 0, 60, 1, sec, "За сколько секунд до события показать карточку");
+      sl(g, t.interval > 0 ? "Первый раз" : "Время", p + ".start", 0, 1800, 15, fmt, "Время на игровых часах, когда событие случится впервые");
+      if (t.interval > 0) sl(g, "Повтор каждые", p + ".interval", 15, 1800, 15, fmt, "Как часто событие повторяется");
+    });
+    var g = group(DH_TIMER_DEFS.length % 2 ? b : a, "Общее");
+    sw(g, "Звуки мода", "sound", "Все звуки Dota Helper разом");
+    sw(g, "Таймеры на любых картах", "allMaps", "На кастомных картах таймеры по умолчанию выключены: там свои правила");
+    sw(g, "Отсчёт 3-2-1 перед руной", "fx.bigCountdown", "Большие цифры по центру экрана");
+    sw(g, "Вспышка по краям экрана", "fx.edgeFlash", "Цветная вспышка в момент спавна руны");
+    para(g, "Тайминги меняются от патча к патчу. Если что-то не совпадает, поправь ползунками.");
+    bt(g, [["Вернуть тайминги по умолчанию", function () { S.timers = loadDefaultsOnly().timers; changed(); }, "danger", null, true]]);
+  }
+
+  function tabRoshan(a, b) {
+    var g = group(a, "Рошан", { color: "#ef5350", path: "roshan.on" });
+    para(g, "Таймер запускается сам, когда игра сообщает о смерти Рошана. Если не сработало, нажми «Рошан убит».");
+    sl(g, "Возрождение от", "roshan.min", 60, 1800, 15, fmt, "Самое раннее возрождение после смерти");
+    sl(g, "Возрождение до", "roshan.max", 60, 1800, 15, fmt, "Самое позднее возрождение после смерти");
+    sl(g, "Аегис исчезает через", "roshan.aegis", 60, 900, 15, fmt, "Сколько живёт Аегис после убийства Рошана");
+    bt(g, [["Рошан убит сейчас", function () { roshanKilled(M.clock, true); }, "danger", "DotaHelperRoshanMenu"],
+      ["Сбросить", roshanReset, "ghost"]]);
+    var t = group(b, "Торментор", { color: "#7986cb" });
+    sl(t, "Возрождается через", "roshan.tormentor", 60, 1800, 30, fmt, "Время после убийства Торментора");
+    bt(t, [["Торментор убит", function () { tormentorKilled(M.clock); }, "ghost"]]);
+    var n = group(b, "Сейчас");
+    kv(n, "Рошан", function () { return roshanKilledAt === null ? "не отмечен" : "убит в " + fmt(roshanKilledAt); });
+    kv(n, "Окно возрождения", function () {
+      return roshanKilledAt === null ? "—" : fmt(roshanKilledAt + S.roshan.min) + " – " + fmt(roshanKilledAt + S.roshan.max);
+    });
+    kv(n, "Аегис", function () { return oneshots.aegis ? "до " + fmt(oneshots.aegis.at[0]) : "—"; });
+  }
+
+  function tabEnemies(a, b) {
+    var g = group(a, "Последнее место", { path: "enemies.lastSeen" });
+    para(g, "Когда враг уходит в туман, на миникарте остаётся его серая иконка и секундомер. Это только то, что ты уже видел.");
+    sw(g, "Секундомер под иконкой", "enemies.counter", "Сколько секунд назад видели врага");
+    sl(g, "Убирать иконку через", "enemies.forget", 30, 900, 30, fmt, "После этого место уже неактуально");
+    sl(g, "Размер иконки", "enemies.iconSize", 14, 48, 2, px, "Размер иконки героя на миникарте");
+    sl(g, "Непрозрачность", "enemies.opacity", 20, 100, 5, pct, "Насколько заметна иконка");
+    var l = group(a, "Список и оповещения");
+    sw(l, "Окно «Пропали из вида»", "enemies.list", "Отдельное окно со списком врагов, которых не видно");
+    sw(l, "Карточка «Нет на карте»", "enemies.mia", "Оповещение, если враг пропал с линии");
+    sl(l, "Через сколько секунд", "enemies.miaSec", 3, 60, 1, sec, "Сколько секунд врага не видно, прежде чем показать карточку");
+
+    var k = group(b, "Калибровка миникарты", { path: "map.calibrate", hint: "Показать квадраты вышек и героя для проверки" });
+    para(k, "Включи: на миникарте появятся голубые квадраты на месте вышек и зелёный на месте героя. Двигай ползунки, пока они не лягут на значки игры.");
+    kv(k, "Миникарта", function () { return mm ? "найдена, " + Math.round(mm.w) + "×" + Math.round(mm.h) : "не найдена"; });
+    kv(k, "Границы карты", function () { return MAPB.src; });
+    sl(k, "Масштаб по X", "map.scaleX", 50, 150, 1, pct, "Растянуть или сжать по горизонтали");
+    sl(k, "Масштаб по Y", "map.scaleY", 50, 150, 1, pct, "Растянуть или сжать по вертикали");
+    sl(k, "Сдвиг вправо", "map.offX", -20, 20, 0.5, pct, "Сдвиг всех иконок по горизонтали");
+    sl(k, "Сдвиг вниз", "map.offY", -20, 20, 0.5, pct, "Сдвиг всех иконок по вертикали");
+    bt(k, [["Сбросить калибровку", function () { S.map = clone(DH_DEFAULTS.map); S.map.calibrate = true; changed(); }, "ghost", null, true]]);
+    var d = group(b, "Отладка");
+    sw(d, "Причина под иконкой", "enemies.debug", "Показывает, как скрипт понимает видимость врага");
+    kv(d, "Отслеживается", function () {
       var n = 0, seen = 0, dead = 0;
-      for (var k in E) { n++; if (E[k].seen) seen++; if (E[k].dead) dead++; }
-      return "Врагов отслеживается: " + n + " · видно сейчас: " + seen + " · мертвы: " + dead;
+      for (var x in E) { n++; if (E[x].seen) seen++; if (E[x].dead) dead++; }
+      return n + " · видно " + seen + " · мертвы " + dead;
     });
   }
 
-  function tabHero(c) {
-    var h1 = srow(c, "Красная рамка при HP ниже", "0 — выключить");
-    ctlStep(h1, function () { return S.hero.lowHp; }, function (v) { S.hero.lowHp = v; }, 5, 0, 80, function (v) { return v ? v + "%" : "выкл"; });
-    var h2 = srow(c, "Ульта готова");
-    ctlToggle(h2, function () { return S.hero.ult; }, function (v) { S.hero.ult = v; });
-    var h3 = srow(c, "Предмет откатился", "BKB, Midas, Refresher и другие с долгим откатом");
-    ctlToggle(h3, function () { return S.hero.items; }, function (v) { S.hero.items = v; });
-    small(h3, "откат от");
-    ctlStep(h3, function () { return S.hero.itemMinCd; }, function (v) { S.hero.itemMinCd = v; }, 5, 5, 180, function (v) { return v + " с"; });
-    var h4 = srow(c, "Мидас простаивает", "напоминание, если Мидас готов дольше 20 с");
-    ctlToggle(h4, function () { return S.hero.midas; }, function (v) { S.hero.midas = v; });
-    var h5 = srow(c, "Нет телепорта", "напоминать с 1:30");
-    ctlToggle(h5, function () { return S.hero.tp; }, function (v) { S.hero.tp = v; });
-    small(h5, "раз в");
-    ctlStep(h5, function () { return S.hero.tpEvery; }, function (v) { S.hero.tpEvery = v; }, 15, 15, 600, function (v) { return v + " с"; });
-    var h6 = srow(c, "Очко навыка не вложено", "если висит дольше 12 с");
-    ctlToggle(h6, function () { return S.hero.skillPoints; }, function (v) { S.hero.skillPoints = v; });
-    var h7 = srow(c, "Карточка при смерти", "время возрождения и байбек");
-    ctlToggle(h7, function () { return S.hero.death; }, function (v) { S.hero.death = v; });
-    var h8 = srow(c, "Цель по ластхитам к 10:00", "0 — выключить");
-    ctlStep(h8, function () { return S.hero.lhGoal; }, function (v) { S.hero.lhGoal = v; }, 5, 0, 120, function (v) { return v ? String(v) : "выкл"; });
-  }
-
-  function tabMatch(c) {
-    para(c, "Что скрипт сейчас понимает об игре. Обновляется на лету.");
-    live(c, function () { return "Стадия: " + (STAGES[M.state] || ("код " + M.state)) + (M.paused ? " · ПАУЗА" : ""); });
-    live(c, function () { return "Игровое время: " + (M.clock === null ? "ещё не идёт" : fmt(M.clock)) + " · " + (safe(function () { return Game.IsDayTime(); }, true) ? "день" : "ночь"); });
-    live(c, function () { return "Режим: " + modeText() + " · карта: " + (M.map || "?"); });
-    live(c, function () { return "Игроков в командах: " + M.players + (M.bots ? " (ботов " + M.bots + ")" : ""); });
-    live(c, function () { return "Твоя сторона: " + (M.team === 2 ? "Свет (Radiant)" : M.team === 3 ? "Тьма (Dire)" : "нет (зритель)"); });
-    live(c, function () {
-      var hero = myHero(), lp = localPlayer();
-      if (hero < 0) return "Герой: ещё не выбран";
-      var n = heroDisplayName(Entities.GetUnitName(hero));
-      return "Герой: " + n + " · уровень " + safe(function () { return Players.GetLevel(lp); }, "?") +
-        " · " + safe(function () { return Players.GetKills(lp) + "/" + Players.GetDeaths(lp) + "/" + Players.GetAssists(lp); }, "") +
-        " · ЛХ " + safe(function () { return Players.GetLastHits(lp) + "/" + Players.GetDenies(lp); }, "");
-    });
-    live(c, function () {
+  function tabHero(a, b) {
+    var g = group(a, "Способности и предметы");
+    sw(g, "Ульта готова", "hero.ult", "Карточка, когда ультимейт откатился");
+    sw(g, "Предмет откатился", "hero.items", "BKB, Refresher и другие предметы с долгим откатом");
+    sl(g, "Откат от", "hero.itemMinCd", 5, 180, 5, sec, "Сообщать только о предметах с таким откатом и дольше");
+    sw(g, "Мидас простаивает", "hero.midas", "Напоминание, если Мидас готов дольше 20 секунд");
+    var r = group(a, "Напоминания");
+    sw(r, "Нет телепорта", "hero.tp", "Напоминать купить ТП, начиная с 1:30");
+    sl(r, "Напоминать раз в", "hero.tpEvery", 15, 600, 15, sec, "Как часто повторять напоминание о ТП");
+    sw(r, "Очко навыка не вложено", "hero.skillPoints", "Если свободное очко висит дольше 12 секунд");
+    sw(r, "Карточка при смерти", "hero.death", "Время возрождения и есть ли байбек");
+    var s = group(b, "Экран");
+    sl(s, "Красная рамка при HP ниже", "hero.lowHp", 0, 80, 5, function (v) { return v ? v + "%" : "выкл"; }, "Края экрана пульсируют красным. 0 — выключить");
+    var f = group(b, "Фарм");
+    sl(f, "Ластхитов к 10:00", "hero.lhGoal", 0, 120, 5, function (v) { return v ? String(v) : "выкл"; }, "План по ластхитам в окне таймеров. 0 — выключить");
+    kv(f, "Сейчас", function () {
       var lp = localPlayer();
-      return "GPM " + safe(function () { return Math.round(Players.GetGoldPerMin(lp)); }, "?") + " · XPM " + safe(function () { return Math.round(Players.GetXPPerMin(lp)); }, "?") +
-        " · золото " + safe(function () { return Players.GetGold(lp); }, "?");
+      return safe(function () { return Players.GetLastHits(lp) + " / " + Players.GetDenies(lp); }, "—");
     });
-    live(c, function () {
-      var on = timersActive() ? "работают" : "выключены (нестандартная карта)";
-      return "Таймеры: " + on + " · Рошан: " + (roshanKilledAt === null ? "не отмечен" : "убит в " + fmt(roshanKilledAt));
-    });
-    live(c, function () { return "Сбросов состояния: " + M.resets + (M.lastReset ? " (последний: " + M.lastReset + ")" : ""); });
-    var r = srow(c, "Если что-то сбилось");
-    ctlButton(r, "Сбросить состояние матча", function () { resetMatch("вручную"); });
   }
 
-  function tabAccept(c) {
-    para(c, "Когда игра найдена, мод сам нажмёт «Принять» через заданное время. В окне будет обратный отсчёт и кнопка «Отмена». Осторожно: если отошёл от компьютера, а матч принят, за неявку дадут штраф.");
-    var a1 = srow(c, "Авто-принятие матча");
-    ctlToggle(a1, function () { return S.accept.on; }, function (v) { S.accept.on = v; });
-    var a2 = srow(c, "Задержка", "0 — сразу");
-    ctlStep(a2, function () { return S.accept.delay; }, function (v) { S.accept.delay = v; }, 1, 0, 30, function (v) { return v + " с"; });
-    para(c, "Эти переключатели действуют, пока открыта Dota. Постоянное значение задаётся в Minify: шестерёнка у мода Dota Helper HUD, потом «Пропатчить». Если в Minify включён ещё и мод Auto Accept Match, выключи один из двух.");
+  function tabInterface(a, b) {
+    var t = group(a, "Тема");
+    colr(t, "Акцентный цвет", "ui.accent", "Цвет переключателей, рамок и подсветки");
+    sl(t, "Непрозрачность меню", "ui.menuOpacity", 60, 100, 1, pct, "Насколько сквозь меню видно игру");
+    sl(t, "Размер меню", "ui.menuScale", 70, 130, 5, pct, "Масштаб всего меню");
+    sl(t, "Непрозрачность окон", "ui.winOpacity", 40, 100, 2, pct, "Фон окон таймеров, пропавших врагов и водяного знака");
+    var l = group(a, "Расположение");
+    para(l, "Нажми «Переместить» и тяни окна мышью. Позиции сохраняются, пока открыта Dota.");
+    bt(l, [["Переместить элементы", function () { setEdit(true, true); }, "accent", "DotaHelperEditBtn"],
+      ["Сбросить расположение", resetPositions, "ghost"]]);
+    sw(l, "Привязка к краям и центру", "ui.snap", "Окно прилипает к краям и центру экрана, когда его тянешь");
+    var w = group(a, "Водяной знак", { path: "ui.watermark" });
+    para(w, "Плашка с часами игры, днём или ночью и твоим K/D/A.");
+    sl(w, "Размер", "ui.size.watermark", 60, 150, 5, pct, "Масштаб водяного знака");
+
+    var tw = group(b, "Окно таймеров", { path: "ui.timers" });
+    sl(tw, "Строк", "ui.timersRows", 1, 10, 1, String, "Сколько ближайших событий показывать");
+    sw(tw, "Полоски прогресса", "ui.timerBars", "Тонкая полоска под каждым таймером");
+    sl(tw, "Размер", "ui.size.timers", 60, 150, 5, pct, "Масштаб окна таймеров");
+    var m = group(b, "Пропавшие враги", { path: "enemies.list" });
+    sl(m, "Размер", "ui.size.missing", 60, 150, 5, pct, "Масштаб окна пропавших врагов");
+    var c = group(b, "Отсчёт по центру");
+    sl(c, "Размер", "ui.size.center", 60, 150, 5, pct, "Масштаб больших цифр 3-2-1 и надписей");
+    var gr = group(b, "Кнопка DH", { path: "ui.gear" });
+    para(gr, "Маленькая кнопка меню. Видна, только когда окно таймеров выключено.");
+    sl(gr, "Размер", "ui.size.gear", 60, 150, 5, pct, "Масштаб кнопки");
   }
 
-  function tabAbout(c) {
-    para(c, "Dota Helper HUD " + DH_VERSION + ". Меню открывается клавишей " + keyName(S.menuKey) + " или кнопкой DOTA HELPER в панели слева.");
-    var k1 = srow(c, "Клавиша меню", "если не срабатывает, в консоли: bind \"DEL\" \"" + CMD + "\"");
-    ctlChoice(k1, KEYS, function () { return S.menuKey; }, function (v) { S.menuKey = v; });
-    live(c, function () {
-      return "Консольная команда " + CMD + ": " + (hotkey.cmd ? "зарегистрирована" : "не удалось") +
-        " · привязка клавиши: " + (hotkey.bind ? "есть" : "не удалось, используй bind или кнопку");
-    });
-    live(c, function () { return "Настройки из Minify: " + (minifyLoaded ? "загружены" : "не найдены (используются стандартные)"); });
-    para(c, "Мод только показывает подсказки: ничего не нажимает за тебя (кроме кнопки «Принять» в окне поиска, если включено) и не отдаёт приказы. Про врагов знает только то, что ты уже видел. Valve официально не поддерживает моды интерфейса: за VPK-моды банов не было, но гарантий нет.");
-    var r = srow(c, "Настройки");
-    ctlButton(r, "Сбросить все настройки", function () { S = loadDefaultsOnly(); changed(); }, "#5d2a2a", true);
+  function tabAlerts(a, b) {
+    var g = group(a, "Карточки", { path: "ui.toasts" });
+    para(g, "Карточка появляется заранее, считает секунды до события, в момент события загорается и уезжает.");
+    sl(g, "Сколько карточек сразу", "ui.toastMax", 1, 8, 1, String, "Лишние уходят: сначала простые сообщения, потом таймеры");
+    sl(g, "Размер", "ui.size.toasts", 60, 150, 5, pct, "Масштаб карточек");
+    sw(g, "Звуки", "sound", "Звуки мода");
+    bt(g, [["Показать пример", function () {
+      note("demo@" + wall(), "Руны богатства", "так выглядит оповещение", "#f5c542", 4, "rune");
+      note("demo2@" + wall(), "Ульта готова", "можно драться", "#ffca28", 4, "");
+    }, "accent", "DotaHelperToastTest"]]);
+    para(g, "Карточки видны, когда идёт игра. Место на экране меняется в «Интерфейс → Переместить».");
+    var e = group(b, "Эффекты экрана");
+    sw(e, "Вспышка по краям", "fx.edgeFlash", "Цветная вспышка в момент спавна руны и события");
+    sw(e, "Отсчёт 3-2-1 перед руной", "fx.bigCountdown", "Большие цифры по центру экрана");
+    sw(e, "Убийство", "fx.killFx", "Золотая вспышка и серии ДВОЙНОЕ, ТРОЙНОЕ…");
+    sw(e, "Смерть", "fx.deathFx", "Серая вспышка, когда ты погиб");
+    sw(e, "Новый уровень", "fx.levelFx", "Голубая вспышка и надпись УРОВЕНЬ");
+    var t = group(b, "Проверить");
+    bt(t, [["Вспышка", function () { flash(acc(), 0.9, 1); }, "ghost"],
+      ["Отсчёт", function () { centerFx("3", "#f5c542", 0.9, 120, "руны богатства"); }, "ghost"],
+      ["Убийство", function () { onKill(1); }, "ghost"],
+      ["Уровень", function () { centerFx("УРОВЕНЬ 7", "#40c4ff", 1.2, 64); flash("#40c4ff", 0.8, 0.7); }, "ghost"]]);
   }
+
+  function tabCursor(a, b) {
+    var g = group(a, "Трейл");
+    cb(g, "Вид", "fx.trail", TRAILS, "Эффект за курсором мыши");
+    sl(g, "Длина", "fx.trailLen", 4, 40, 1, String, "Длина хвоста. Для частиц не важна");
+    sl(g, "Размер", "fx.trailSize", 4, 32, 1, px, "Толщина линии или размер частиц");
+    colr(g, "Цвет", "fx.trailColor", "Основной цвет трейла");
+    sw(g, "Радуга", "fx.trailRainbow", "Цвет плавно переливается по кругу");
+    sw(g, "Свечение", "fx.trailGlow", "Мягкий ореол вокруг трейла. На слабом ПК лучше выключить");
+    var c = group(a, "Клики");
+    sw(c, "Круги при клике", "fx.ripples", "Левая кнопка — цвет трейла, правая — зелёный");
+    var k = group(b, "Быстрый выбор");
+    var DESC = { off: "Без трейла", comet: "Белая голова и цветной хвост из точек", neon: "Точки со свечением",
+      ribbon: "Гладкая лента, тянется за мышью", rainbow: "Лента из шести цветных полос", spring: "Шарики на пружинках свисают с курсора",
+      ring: "Кольцо догоняет курсор с задержкой", fairy: "Разноцветная пыльца осыпается вниз", bubbles: "Пузыри всплывают и растут",
+      snow: "Снежинки падают из-под курсора", sparks: "Искры разлетаются при движении" };
+    chips(k, "fx.trail", TRAILS, function (id) { return DESC[id]; });
+    para(k, "Наведи на вариант, чтобы прочитать описание. Трейл работает и поверх меню: попробуй сразу.");
+    var i = group(b, "Откуда трейлы");
+    para(i, "Лента, пружинка, кольцо, пыльца, пузыри и снег переложены с библиотеки cursor-effects Тима Холмана (лицензия MIT) на панели Dota.");
+  }
+
+  function tabMatch(a, b) {
+    var g = group(a, "Матч");
+    kv(g, "Стадия", function () { return (STAGES[M.state] || ("код " + M.state)) + (M.paused ? " · ПАУЗА" : ""); });
+    kv(g, "Игровое время", function () { return M.clock === null ? "ещё не идёт" : fmt(M.clock); });
+    kv(g, "Время суток", function () { return safe(function () { return Game.IsDayTime(); }, true) ? "день" : "ночь"; });
+    kv(g, "Режим", modeText);
+    kv(g, "Карта", function () { return M.map || "?"; });
+    kv(g, "Игроков в командах", function () { return M.players + (M.bots ? " (ботов " + M.bots + ")" : ""); });
+    kv(g, "Таймеры", function () { return timersActive() ? "работают" : "выключены (нестандартная карта)"; });
+    var p = group(b, "Игрок");
+    kv(p, "Сторона", function () { return M.team === 2 ? "Свет (Radiant)" : M.team === 3 ? "Тьма (Dire)" : "нет (зритель)"; });
+    kv(p, "Герой", function () { var h = myHero(); return h < 0 ? "ещё не выбран" : heroDisplayName(Entities.GetUnitName(h)); });
+    var lp = function () { return localPlayer(); };
+    kv(p, "Уровень", function () { return safe(function () { return Players.GetLevel(lp()); }, "?"); });
+    kv(p, "K / D / A", function () { return safe(function () { return Players.GetKills(lp()) + " / " + Players.GetDeaths(lp()) + " / " + Players.GetAssists(lp()); }, "?"); });
+    kv(p, "Ластхиты / денаи", function () { return safe(function () { return Players.GetLastHits(lp()) + " / " + Players.GetDenies(lp()); }, "?"); });
+    kv(p, "GPM / XPM", function () {
+      return safe(function () { return Math.round(Players.GetGoldPerMin(lp())) + " / " + Math.round(Players.GetXPPerMin(lp())); }, "?");
+    });
+    kv(p, "Золото", function () { return safe(function () { return Players.GetGold(lp()); }, "?"); });
+    var s = group(b, "Состояние скрипта");
+    kv(s, "Сбросов состояния", function () { return M.resets; });
+    kv(s, "Последний сброс", function () { return M.lastReset || "—"; });
+    bt(s, [["Сбросить состояние матча", function () { resetMatch("вручную"); }, "danger"]]);
+  }
+
+  function tabAccept(a, b) {
+    var g = group(a, "Авто-принятие", { path: "accept.on" });
+    para(g, "Когда игра найдена, мод сам нажмёт «Принять» через заданное время. В окне поиска будет отсчёт и кнопка «Отмена».");
+    sl(g, "Задержка", "accept.delay", 0, 30, 1, function (v) { return v ? v + " с" : "сразу"; }, "Сколько секунд ждать перед нажатием");
+    var w = group(b, "Важно");
+    para(w, "Если ты отошёл от компьютера, а матч принят, за неявку дадут штраф.");
+    para(w, "Эти настройки действуют, пока открыта Dota. Постоянное значение задаётся в Minify: шестерёнка у мода Dota Helper HUD, потом «Пропатчить».");
+    para(w, "Если в Minify включён ещё и мод Auto Accept Match, выключи один из двух.");
+  }
+
+  function tabConfig(a, b) {
+    var g = group(a, "Клавиша меню");
+    cb(g, "Открывать меню", "menuKey", KEYS, "Клавиша, которая открывает и закрывает это меню", 140);
+    kv(g, "Консольная команда", function () { return hotkey.cmd ? CMD : "не зарегистрирована"; });
+    kv(g, "Привязка клавиши", function () { return hotkey.bind ? "есть" : "нет, используй bind"; });
+    para(g, "Если клавиша не срабатывает, в консоли Dota: bind \"" + S.menuKey + "\" \"" + CMD + "\"");
+    presetGroup(a);
+    var i = group(b, "О моде");
+    kv(i, "Версия", function () { return DH_VERSION; });
+    kv(i, "Настройки из Minify", function () { return minifyLoaded ? "загружены" : "не найдены"; });
+    para(i, "Мод только показывает подсказки: ничего не нажимает за тебя (кроме «Принять» в окне поиска, если включено) и не отдаёт приказы. Про врагов знает только то, что ты уже видел.");
+    para(i, "Valve официально не поддерживает моды интерфейса. За VPK-моды банов не было, но гарантий нет.");
+    var r = group(b, "Сброс");
+    para(r, "Вернуть все настройки к значениям после установки (с учётом настроек Minify).");
+    bt(r, [["Сбросить все настройки", function () { S = loadDefaultsOnly(); changed(); }, "danger", "DotaHelperResetAll", true]]);
+  }
+
+  var TABF = { home: tabHome, timers: tabTimers, roshan: tabRoshan, enemies: tabEnemies, hero: tabHero,
+    interface: tabInterface, alerts: tabAlerts, cursor: tabCursor, match: tabMatch, accept: tabAccept, config: tabConfig };
 
   function loadDefaultsOnly() { var s = clone(DH_DEFAULTS); applyMinifyDefaults(s); return s; }
 
@@ -1625,7 +2732,7 @@ var DH = (function () {
     var now = wall();
     updateMatch();
     var clock = M.clock;
-    if (now - geoAt > 0.5) { geoAt = now; updateGeometry(); }
+    if (now - geoAt > 0.5) { geoAt = now; updateGeometry(); placeAll(); if (menu.open) placeMenu(); }
     if (now - mmAt > 0.5) { mmAt = now; placeMinimap(); detectBounds(); }
     if (clock !== null) {
       tickTimers(clock);
@@ -1636,11 +2743,10 @@ var DH = (function () {
       H.lowHp = 0;
     }
     if (clock !== null && !M.spectator && (S.enemies.lastSeen || S.enemies.list || S.enemies.mia)) trackEnemies(clock);
-    ss(L.cards, "visibility", clock !== null ? "visible" : "collapse");
     updateCards(clock);
-    updatePanel(clock);
+    updateWindows(clock);
     updateMarkers(clock);
-    if (menu.open) menu.live.forEach(function (f) { try { f(); } catch (e) { logErr("меню", e); } });
+    if (menu.open) menu.live.concat(menu.always).forEach(function (f) { try { f(); } catch (e) { logErr("меню", e); } });
   }
 
   function loop() {
@@ -1681,7 +2787,8 @@ var DH = (function () {
     _roshanKilled: roshanKilled, _settings: function () { return S; }, _enemies: function () { return E; },
     _match: function () { return M; }, _menu: function () { return menu; }, _fx: function () { return FX; },
     _toggleMenu: toggleMenu, _bounds: function () { return MAPB; }, _minimap: function () { return mm; },
-    _hotkey: function () { return hotkey; }
+    _hotkey: function () { return hotkey; }, _edit: function () { return edit; }, _drag: function () { return drag; },
+    _el: function () { return L.el; }, _applyPreset: applyPreset, _rootSize: rootSize
   };
 })();
 

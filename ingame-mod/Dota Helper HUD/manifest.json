@@ -21,15 +21,34 @@
       "key": "dh_menu_key",
       "text": "Клавиша меню в игре",
       "type": "combo",
-      "items": ["DEL", "INS", "HOME", "END", "PGUP", "PGDN"],
+      "items": [
+        "DEL",
+        "INS",
+        "HOME",
+        "END",
+        "PGUP",
+        "PGDN"
+      ],
       "default": "DEL"
     },
     {
       "key": "dh_trail",
-      "text": "Трейл мыши (off, comet, neon, rainbow, sparks)",
+      "text": "Трейл мыши (ribbon лента, rainbow радужная, comet, neon, spring пружинка, ring кольцо, fairy пыльца, bubbles, snow, sparks, off)",
       "type": "combo",
-      "items": ["comet", "neon", "rainbow", "sparks", "off"],
-      "default": "comet"
+      "items": [
+        "ribbon",
+        "rainbow",
+        "comet",
+        "neon",
+        "spring",
+        "ring",
+        "fairy",
+        "bubbles",
+        "snow",
+        "sparks",
+        "off"
+      ],
+      "default": "ribbon"
     },
     {
       "key": "dh_rune_lead",

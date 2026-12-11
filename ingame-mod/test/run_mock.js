@@ -140,6 +140,7 @@ function makeSandbox(ctxPanel) {
       GetAllPlayerIDs: () => [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
       GetPlayerInfo: (pid) => ({ player_team_id: pid < 5 ? 2 : 3, player_steamid: pid === 0 ? "76561190000000000" : "0" }),
       GetScreenHeight: () => 1620,
+      GetScreenWidth: () => 2880,
       EmitSound: (n) => { sounds.push(n); return 1; },
       AddCommand: (name, fn) => { commands[name] = fn; },
       CreateCustomKeyBind: (k, c) => keybinds.push([k, c]),
@@ -256,8 +257,10 @@ assert.strictEqual(mk.img.image, "file://{images}/heroes/icons/npc_dota_hero_axe
 const [mx, my] = mk.box.style.position.split(" ").map(parseFloat);
 assert.ok(mx > 0 && mx < 200 && my > 0 && my < 200, "иконка внутри миникарты: " + mk.box.style.position);
 assert.ok(!lina().mk || lina().mk.box.style.visibility !== "visible", "Lina на миникарте не показана");
-const missRow = allPanels.find(p => p.valid && p.type === "Label" && /^Axe · /.test(p.text));
-assert.ok(missRow, "Axe в списке пропавших в панели");
+const missWin = hud.FindChildTraverse("DotaHelperMissing");
+const missText = allPanels.filter(p => p.valid && p.type === "Label" && isInside(p, missWin)).map(p => p.text);
+assert.ok(missText.includes("Axe"), "Axe в окне пропавших: " + missText.join("|"));
+assert.strictEqual(DH._el().missing.style.visibility, "visible", "окно пропавших видно");
 run(70, moveLina);
 assert.strictEqual(axe().mk.label.text, "29с");
 
@@ -331,42 +334,215 @@ run(200);
 assert.ok(!seenCards.has("pull@195"), "нет отвода, когда герой на миде");
 
 // ---------------- мышь ----------------
-for (let i = 0; i < 12; i++) { cursor[0] = 600 + i * 20; cursor[1] = 500 + i * 6; stepOnce(); }
+// экранные пиксели -> единицы корня: масштаб 1.5, корень в (0,0)
+const SC = 1.5;
+const toScreen = (x, y) => [x * SC, y * SC];
+const posOf = (p) => p.style.position.split(" ").map(parseFloat);
+function moveCursor(x, y) { cursor[0] = x; cursor[1] = y; }
+
+for (let i = 0; i < 12; i++) { moveCursor(600 + i * 20, 500 + i * 6); stepOnce(); }
 const fx = DH._fx();
 assert.ok(fx.pts.length > 3, "точки трейла: " + fx.pts.length);
 const dot = fx.dots.find(d => parseFloat(d.style.opacity) > 0.1);
 assert.ok(dot && /px/.test(dot.style.position) && /^#/.test(dot.style.boxShadow), "неоновая точка трейла");
 mouse[1] = true; stepOnce(); mouse[1] = false; stepOnce();
 assert.ok(fx.rings.some(r => r.on), "круг при клике");
-S().fx.trail = "sparks";
-for (let i = 0; i < 6; i++) { cursor[0] += 30; stepOnce(); }
-assert.ok(fx.sparks.length > 0 && fx.pts.length === 0, "искры вместо линии");
+
+// все виды трейлов отрабатывают без ошибок
+const trailSeen = {};
+for (const mode of ["comet", "ribbon", "rainbow", "spring", "ring", "fairy", "bubbles", "snow", "sparks", "neon"]) {
+  S().fx.trail = mode;
+  for (let i = 0; i < 20; i++) { moveCursor(800 + Math.cos(i / 3) * 200, 600 + Math.sin(i / 3) * 120); stepOnce(); }
+  const visible = [...fx.dots, ...fx.segs, ...fx.parts.map(p => p.p), ...(fx.ring ? [fx.ring.o] : [])]
+    .filter(p => parseFloat(p.style.opacity) > 0.05).length;
+  trailSeen[mode] = visible;
+  assert.ok(visible > 0, "трейл " + mode + " что-то рисует");
+}
+assert.ok(fx.segs.some(s => /rotateZ/.test(s.style.transform || "")), "лента из повёрнутых отрезков");
+assert.ok(fx.parts.length > 0 && fx.parts.length <= 110, "пул частиц ограничен: " + fx.parts.length);
+S().fx.trail = "rainbow";
+for (let i = 0; i < 8; i++) { moveCursor(700 + i * 25, 400); stepOnce(); }
+assert.ok(fx.segs.some(s => /gradient/.test(s.style.backgroundColor || "")), "радужная лента из полос");
+
+// ---------------- окна на экране ----------------
+const el = DH._el();
+const [tx0, ty0] = posOf(el.timers);
+assert.ok(Math.abs(tx0 - 16) < 0.5 && Math.abs(ty0 - Math.round(1080 * 0.27)) < 0.5, "окно таймеров слева: " + el.timers.style.position);
+const [ox, oy] = posOf(el.toasts);
+assert.ok(Math.abs(ox - (1920 - 340 - 24)) < 0.5, "оповещения справа: " + el.toasts.style.position);
+assert.strictEqual(el.watermark.style.visibility, "visible", "водяной знак виден");
+const wmText = allPanels.filter(p => p.valid && p.type === "Label" && isInside(p, el.watermark)).map(p => p.text).join(" ");
+assert.ok(/DOTA HELPER/.test(wmText) && /\d+:\d\d/.test(wmText), "водяной знак: " + wmText);
+const rowsText = allPanels.filter(p => p.valid && p.type === "Label" && isInside(p, el.timers) && p.parent.style.visibility !== "collapse").map(p => p.text);
+assert.ok(rowsText.includes("Руны богатства") || rowsText.includes("Силовая руна"), "таймеры в окне: " + rowsText.join("|"));
+
+// не больше toastMax карточек
+for (let i = 0; i < 9; i++) gameSubs.dota_miniboss_kill({});
+stepOnce();
+assert.ok(DH._cards().filter(c => !c.leaving).length <= S().ui.toastMax, "карточек не больше " + S().ui.toastMax);
 
 // ---------------- меню ----------------
 commands.dota_helper_menu();
 const menuWin = hud.FindChildTraverse("DotaHelperMenu");
-assert.ok(DH._menu().open && menuWin.style.visibility === "visible", "меню открылось по команде");
-for (const tab of ["timers", "visual", "enemies", "hero", "match", "accept", "about"]) {
+runWall(0.1);
+assert.ok(DH._menu().open && menuWin.style.visibility === "visible" && menuWin.style.opacity === "1", "меню открылось по команде");
+const [mx0, my0] = posOf(menuWin);
+assert.ok(Math.abs(mx0 - (1920 - 920) / 2) < 0.5 && Math.abs(my0 - (1080 - 640) / 2) < 0.5, "меню по центру: " + menuWin.style.position);
+const content = () => hud.FindChildTraverse("DotaHelperMenuContent");
+const descendants = (p) => p.children.filter(c => c.valid).reduce((n, c) => n + 1 + descendants(c), 0);
+const TABS = ["home", "timers", "roshan", "enemies", "hero", "interface", "alerts", "cursor", "match", "accept", "config"];
+for (const tab of TABS) {
   hud.FindChildTraverse("DotaHelperTab_" + tab).events.onactivate();
-  runWall(0.2);
-  const content = hud.FindChildTraverse("DotaHelperMenuContent");
-  assert.ok(content.Children().length > 2, "вкладка " + tab + " заполнена");
+  runWall(0.15);
+  assert.ok(descendants(content()) > 15, "вкладка " + tab + " заполнена: " + descendants(content()));
+  assert.strictEqual(DH._menu().tab, tab);
 }
-hud.FindChildTraverse("DotaHelperTab_visual").events.onactivate();
-findButton(menuWin, "Радуга").events.onactivate();
-assert.strictEqual(S().fx.trail, "rainbow");
-assert.strictEqual(sharedUI.DotaHelper.settings.fx.trail, "rainbow", "настройка сохранена в общем хранилище");
+const labelsIn = (r) => allPanels.filter(p => p.valid && p.type === "Label" && isInside(p, r)).map(p => p.text).join("\n");
+const byId = (id) => hud.FindChildTraverse(id);
+
+// подсказка внизу меню при наведении
+hud.FindChildTraverse("DotaHelperTab_cursor").events.onactivate();
+byId("DHc_fx_trailGlow").events.onmouseover();
+assert.ok(/ореол/.test(DH._menu().hint.text), "подсказка: " + DH._menu().hint.text);
+
+// переключатель
+const glowBefore = S().fx.trailGlow;
+byId("DHc_fx_trailGlow").events.onactivate();
+assert.strictEqual(S().fx.trailGlow, !glowBefore, "переключатель меняет настройку");
+assert.strictEqual(sharedUI.DotaHelper.settings.fx.trailGlow, !glowBefore, "настройка сохранена в общем хранилище");
+
+// фишки и выпадающий список
+findButton(menuWin, "Радужная лента").events.onactivate();
+assert.strictEqual(S().fx.trail, "rainbow", "фишка «Радужная лента»");
+byId("DHc_fx_trail").events.onactivate();
+assert.ok(byId("DotaHelperPopBox"), "список открылся");
+byId("DHopt_spring").events.onactivate();
+assert.strictEqual(S().fx.trail, "spring", "выбор из списка");
+assert.ok(!byId("DotaHelperPopBox"), "список закрылся");
+assert.strictEqual(byId("DHc_fx_trail").dhLabel.text, "Пружинка", "в списке видно выбранное");
+
+// ползунок: клик по дорожке
+const track = byId("DHs_fx_trailLen");
+track.pos = { x: 1000, y: 500 }; track.w = 300; track.h = 27;
+moveCursor(1000 + 7 * SC + (300 - 14 * SC) * 0.5, 505);
+track.events.onactivate();
+assert.strictEqual(S().fx.trailLen, 22, "клик по середине ползунка: " + S().fx.trailLen);
+// ползунок: зажать и тянуть
+track.events.onmouseover();
+mouse[0] = true; stepOnce();
+moveCursor(1400, 505); stepOnce();
+assert.strictEqual(S().fx.trailLen, 40, "перетаскивание ползунка до конца");
+moveCursor(900, 505); stepOnce();
+assert.strictEqual(S().fx.trailLen, 4, "перетаскивание ползунка в начало");
+mouse[0] = false; stepOnce();
+track.events.onmouseout();
+assert.ok(!DH._drag(), "перетаскивание закончилось");
+byId("DHp_fx_trailLen").events.onactivate();
+assert.strictEqual(S().fx.trailLen, 5, "стрелка ползунка");
+
+// цвет
+hud.FindChildTraverse("DotaHelperTab_interface").events.onactivate();
+byId("DHc_ui_accent").events.onactivate();
+byId("DHcol_ff5468").events.onactivate();
+assert.strictEqual(S().ui.accent, "#ff5468", "акцентный цвет из палитры");
+const wmMark = hud.FindChildTraverse("DotaHelperWatermark").children[0];
+assert.strictEqual(wmMark.style.backgroundColor, "#ff5468", "водяной знак перекрасился");
+assert.strictEqual(DH._menu().tabs.interface.dhBar.style.backgroundColor, "#ff5468", "меню перекрасилось");
+
+// размер элемента
+byId("DHp_ui_size_timers").events.onactivate();
+assert.strictEqual(el.timers.children[0].style.uiScale, "105%", "размер окна таймеров");
+
 hud.FindChildTraverse("DotaHelperTab_match").events.onactivate();
 runWall(0.2);
-const matchText = allPanels.filter(p => p.valid && p.type === "Label" && isInside(p, menuWin)).map(p => p.text).join("\n");
-assert.ok(/Стадия: Игра идёт/.test(matchText) && /Свет/.test(matchText) && /ботов 9/.test(matchText), "вкладка «Матч»:\n" + matchText);
+const matchText = labelsIn(menuWin);
+assert.ok(/Игра идёт/.test(matchText) && /Свет/.test(matchText) && /ботов 9/.test(matchText), "вкладка «Матч»:\n" + matchText);
+
 hud.FindChildTraverse("DotaHelperTab_hero").events.onactivate();
-const lowHpMinus = allPanels.find(p => p.valid && p.type === "Button" && p.dhLabel && p.dhLabel.text === "–" && isInside(p, menuWin));
-lowHpMinus.events.onactivate();
-assert.strictEqual(S().hero.lowHp, 25, "степпер HP уменьшил порог");
-hud.FindChildTraverse("DotaHelperTab_about").events.onactivate();
-findButton(menuWin, "Insert").events.onactivate();
+byId("DHm_hero_lowHp").events.onactivate();
+assert.strictEqual(S().hero.lowHp, 25, "стрелка ползунка HP уменьшила порог");
+
+hud.FindChildTraverse("DotaHelperTab_config").events.onactivate();
+byId("DHc_menuKey").events.onactivate();
+byId("DHopt_INS").events.onactivate();
 assert.deepStrictEqual(keybinds[keybinds.length - 1], ["INS", "dota_helper_menu"], "клавиша меню сменилась");
+
+// пресеты
+byId("DotaHelperPreset_min").events.onactivate();
+assert.ok(S().fx.trail === "off" && !S().timers.pull.on && S().timers.bounty.on && S().menuKey === "INS" && S().ui.accent === "#ff5468",
+  "пресет «Минимум» не трогает клавишу и тему");
+byId("DotaHelperPreset_all").events.onactivate();
+assert.ok(S().fx.trail === "rainbow" && S().timers.lotus.on && S().ui.watermark, "пресет «Всё включено»");
+
+// перетаскивание меню за заголовок
+const head = byId("DotaHelperMenuHead");
+head.events.onmouseover();
+moveCursor(...toScreen(mx0 + 300, my0 + 20));
+mouse[0] = true; stepOnce();
+moveCursor(...toScreen(mx0 + 300 - 200, my0 + 20 + 50)); stepOnce();
+mouse[0] = false; stepOnce();
+head.events.onmouseout();
+const [mx1, my1] = posOf(menuWin);
+assert.ok(Math.abs(mx1 - (mx0 - 200)) < 0.6 && Math.abs(my1 - (my0 + 50)) < 0.6, "меню передвинулось: " + menuWin.style.position);
+assert.ok(S().ui.pos.menu && S().ui.pos.menu.length === 2, "позиция меню сохранена");
+
+// ---------------- режим расположения ----------------
+byId("DotaHelperMenuLayout").events.onactivate();
+stepOnce();
+assert.ok(DH._edit().on && !DH._menu().open, "режим расположения, меню скрыто");
+assert.strictEqual(byId("DHh_timers").style.visibility, "visible", "рамка окна таймеров");
+assert.strictEqual(byId("DotaHelperEditDim").style.visibility, "visible", "затемнение");
+
+// зажать и тянуть окно таймеров
+const ht = byId("DHh_timers");
+const [tx1, ty1] = posOf(el.timers);
+ht.events.onmouseover();
+moveCursor(...toScreen(tx1 + 20, ty1 + 10));
+mouse[0] = true; stepOnce();
+for (let i = 1; i <= 5; i++) { moveCursor(...toScreen(tx1 + 20 + i * 60, ty1 + 10 + i * 30)); stepOnce(); }
+mouse[0] = false; stepOnce();
+ht.events.onactivate();                     // клик после отпускания не должен снова схватить окно
+stepOnce();
+ht.events.onmouseout();
+assert.ok(!DH._drag(), "окно отпущено");
+const [tx2, ty2] = posOf(el.timers);
+assert.ok(Math.abs(tx2 - (tx1 + 300)) < 0.6 && Math.abs(ty2 - (ty1 + 150)) < 0.6, "окно таймеров передвинулось: " + el.timers.style.position);
+assert.ok(Math.abs(S().ui.pos.timers[0] - (tx1 + 300) / 1920) < 0.001, "позиция в долях экрана: " + S().ui.pos.timers);
+const [hx, hy] = posOf(ht);
+assert.ok(Math.abs(hx - (tx2 - 5)) < 0.6 && Math.abs(hy - (ty2 - 5)) < 0.6, "рамка следует за окном");
+
+// кликнуть, вести, кликнуть: водяной знак (если опрос мыши над интерфейсом не работает)
+const hw = byId("DHh_watermark");
+const [wx1, wy1] = posOf(el.watermark);
+moveCursor(...toScreen(wx1 + 10, wy1 + 10));
+hw.events.onactivate();
+assert.ok(DH._drag() && DH._drag().sticky, "окно взято кликом");
+runWall(0.2);
+moveCursor(...toScreen(wx1 + 10 - 400, wy1 + 10 + 200)); stepOnce();
+runWall(0.5);
+hw.events.onactivate();
+assert.ok(!DH._drag(), "окно поставлено вторым кликом");
+const [wx2, wy2] = posOf(el.watermark);
+assert.ok(Math.abs(wx2 - (wx1 - 400)) < 0.6 && Math.abs(wy2 - (wy1 + 200)) < 0.6, "водяной знак передвинулся: " + el.watermark.style.position);
+
+// за край экрана не уезжает
+moveCursor(...toScreen(wx2 + 10, wy2 + 10));
+hw.events.onactivate();
+moveCursor(5000, 5000); stepOnce();
+runWall(0.5);
+hw.events.onactivate();
+const [wx3, wy3] = posOf(el.watermark);
+assert.ok(wx3 <= 1920 - 330 + 0.6 && wy3 <= 1080 - 32 + 0.6, "окно осталось на экране: " + el.watermark.style.position);
+
+byId("DotaHelperEditDone").events.onactivate();
+assert.ok(!DH._edit().on && DH._menu().open, "режим расположения закрыт, меню снова открыто");
+assert.strictEqual(byId("DHh_timers").style.visibility, "collapse", "рамки скрыты");
+hud.FindChildTraverse("DotaHelperTab_interface").events.onactivate();
+findButton(menuWin, "Сбросить расположение").events.onactivate();
+stepOnce();
+assert.ok(Object.values(S().ui.pos).every(v => v === null), "расположение сброшено");
+assert.strictEqual(el.timers.style.position, tx0.toFixed(1) + "px " + ty0.toFixed(1) + "px 0px", "окно таймеров вернулось на место");
+
 hud.FindChildTraverse("DotaHelperMenuClose").events.onactivate();
 assert.ok(!DH._menu().open && menuWin.style.visibility === "collapse", "меню закрыто");
 
@@ -425,4 +601,5 @@ const errors2 = msgs.filter(m => !known.test(m) && !/авто-принятие|�
 assert.deepStrictEqual(errors2, [], "ошибки: " + errors2.join("; "));
 
 console.log("OK: карточек", seenCards.size, "| звуков", sounds.length, "| большой отсчёт:", centerTexts.join(" "));
+console.log("трейлы (видимых панелей):", JSON.stringify(trailSeen));
 console.log("карточки:", [...seenCards].join(", "));
