@@ -2,12 +2,14 @@
 
 Помощник прямо в HUD матча. Меню в стиле чит-меню открывают **Insert**, зажатые **Ctrl+Alt** или кнопка **«Меню»** на экране. Разделы слева, подсказка к каждой настройке при наведении.
 
-- Тайминги патча 7.42 встроены: руны, святилища мудрости, отвод, стак, лотосы, Торментор, Рошан (каждое следующее убийство на минуту быстрее), Турбо определяется сам (по классу HUD или по двойному пассивному золоту).
+- Тайминги патча 7.42 встроены: руны, святилища мудрости, отвод, стак, лотосы (в Турбо каждые 1,5 минуты), Торментор, Рошан (каждое следующее убийство на минуту быстрее), Турбо определяется сам (по классу HUD или по двойному пассивному золоту).
 - Руны: карточка за 10 с, большой отсчёт 3-2-1, вспышка по краям (яркость настраивается). Отвод и стак только у своей линии или в своём лесу.
-- Полоски над героями: ТП, Eul, BKB, руны и другие эффекты видимых героев, двигаются вместе с героем.
+- Окно «Враги»: уровень каждого врага, таймер возрождения, где и сколько секунд назад ты его видел. Карточки «Перевес: 5 на 3», «У врага 6 уровень».
+- Звуки убийства, смерти и возрождения на выбор.
+- Полоски над героями: ТП, Eul, BKB, руны и другие эффекты видимых героев. Только там, где игра даёт данные юнитов (кастомки); в обычном матче и Турбо их нет.
 - Последнее место врагов на миникарте: серая иконка и секундомер. Только то, что ты уже видел.
-- Свой герой: малый HP, ульта, предметы с откатом, Мидас, нет ТП, очко навыка, смерть и байбек, цель по ластхитам.
-- Окна таймеров, пропавших врагов, оповещений и водяной знак можно перетаскивать: меню → «Расположение».
+- Свой герой: малый HP, ульта, предметы с откатом, Мидас, нет ТП, очко навыка, смерть и байбек, цель по ластхитам. В обычном матче всё это читается с нижней панели HUD.
+- Окна таймеров, врагов, оповещений и водяной знак можно перетаскивать: меню → «Расположение».
 - 10 трейлов мыши (лента, радуга, пружинка, кольцо, пыльца фей, пузыри, снег и другие), круги при клике, серии убийств, уровень.
 - Понимает стадию игры, паузу, новый матч, режим (All Pick, Single Draft, Турбо), ботов, кастомки, режим зрителя.
 - Настройки из меню навсегда: в игре меню → «Конфиг» → «Скопировать код», вставь код в поле «Код настроек» этого мода и пропатчи. Без кода изменения живут до перезапуска Dota.
@@ -22,12 +24,14 @@
 
 In-match helper drawn by the Dota HUD itself. **Insert**, holding **Ctrl+Alt** or the on-screen **Menu** button opens a cheat-style menu: sections on the left, a hint for every setting on hover.
 
-- Patch 7.42 timings built in: runes, wisdom shrines, pull, stack, lotus, Tormentor, Roshan (each later kill respawns a minute sooner); Turbo is detected (HUD class or doubled passive gold).
+- Patch 7.42 timings built in: runes, wisdom shrines, pull, stack, lotus (every 90 s in Turbo), Tormentor, Roshan (each later kill respawns a minute sooner); Turbo is detected (HUD class or doubled passive gold).
 - Runes: card 10 s ahead, big 3-2-1 countdown, screen-edge flash (adjustable brightness). Pull and stack only near your safe lane or jungle.
-- Bars above heroes: TP, Eul, BKB, runes and other effects on visible heroes, moving with the hero.
+- Enemies window: each enemy's level, respawn timer, where and how long ago you saw them. Cards for "5 vs 3" and an enemy reaching level 6.
+- Kill, death and respawn sounds to choose from.
+- Bars above heroes: TP, Eul, BKB, runes and other effects on visible heroes. Only where the game gives unit data (custom games); not in regular matches or Turbo.
 - Enemy last-seen positions on the minimap: faded icon with a timer. Only what you have already seen.
-- Your hero: low HP, ultimate, long-cooldown items, idle Midas, missing TP, unspent skill point, death and buyback, last-hit goal.
-- Timers, missing enemies, notifications and the watermark are draggable: menu → Layout.
+- Your hero: low HP, ultimate, long-cooldown items, idle Midas, missing TP, unspent skill point, death and buyback, last-hit goal. In regular matches this is read from the bottom HUD panel.
+- Timers, enemies, notifications and the watermark are draggable: menu → Layout.
 - 10 mouse trails (ribbon, rainbow, spring, ring, fairy dust, bubbles, snow and more), click ripples, kill streaks, level up.
 - Understands game stage, pause, new match, mode (All Pick, Single Draft, Turbo), bots, custom maps, spectator mode.
 - Keep menu settings for good: in game, menu → Config → copy the settings code, paste it into this mod's «Код настроек» field and patch. Without the code, changes last until Dota restarts.

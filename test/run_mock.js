@@ -51,6 +51,12 @@ class Panel {
   SelectAll() { this.selectedAll = true; }
   SetMaxChars(n) { this.maxChars = n; }
   GetAttributeString(k, d) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : d; }
+  FindChildrenWithClassTraverse(c) {
+    const out = [];
+    const walk = (p) => p.children.forEach(ch => { if (!ch.valid) return; if (ch.classes.has(c)) out.push(ch); walk(ch); });
+    walk(this);
+    return out;
+  }
   SetAttributeString(k, v) { this.attrs[k] = String(v); }
 }
 
@@ -100,6 +106,12 @@ const mods = { ctrl: false, alt: false };
 const panoramaKeys = [];
 const me = { kills: 0, deaths: 0, level: 1, lh: 0, abilityPoints: 0, respawn: 0, buyback: true };
 const respawnByPid = {};
+// герои и уровни игроков (номер 0 — это мы)
+const heroByPid = { 0: "npc_dota_hero_juggernaut", 1: "npc_dota_hero_lion", 2: "npc_dota_hero_crystal_maiden", 3: "npc_dota_hero_sniper",
+  4: "npc_dota_hero_pudge", 5: "npc_dota_hero_axe", 6: "npc_dota_hero_lina", 7: "npc_dota_hero_zuus", 8: "npc_dota_hero_tinker", 9: "npc_dota_hero_slark" };
+const levelByPid = {};
+// обычный матч: ульта по Game.GetPlayerUltimateStateOrTime, портрет (выбранный юнит), камера, экран -> мир
+let ultState, portraitUnit = null, camPos = [0, 0, 0], screenWorld = false;
 let heroListHidesDormant = false;
 // "normal": Players.* знают своего игрока; "infoOnly": знает только Game.GetLocalPlayerInfo()
 let apiMode = "normal";
@@ -198,6 +210,7 @@ function makeSandbox(ctxPanel) {
       WorldToScreenY: w2sY,
       GetPlayerInfo: (pid) => (gameApi === "vanilla" ? undefined : { player_team_id: pid < 5 ? 2 : 3, player_steamid: pid === 0 ? "76561190000000000" : "0" }),
       GetScreenHeight: () => 1620,
+      GetPlayerUltimateStateOrTime: () => ultState,
       GetScreenWidth: () => 2880,
       EmitSound: (n) => { sounds.push(n); return 1; },
       AddCommand: (name, fn) => { commands[name] = fn; },
@@ -209,12 +222,16 @@ function makeSandbox(ctxPanel) {
       IsMouseDown: (b) => mouse[b],
       IsControlDown: () => mods.ctrl,
       IsAltDown: () => mods.alt,
+      GetCameraLookAtPosition: () => camPos.slice(),
+      // обратная к w2sX/w2sY проекция на землю (z = 0)
+      GetScreenWorldPosition: (xy) => (screenWorld ? [xy[0] / 2880 * 16000 - 8000, 8000 - xy[1] / 1620 * 16000, 0] : null),
     },
     Players: {
       GetLocalPlayer: () => (apiMode === "normal" ? 0 : -1),
       GetPlayerHeroEntityIndex: () => (apiMode === "normal" && heroApi === "normal" ? heroEnt : -1),
-      GetLocalPlayerPortraitUnit: () => (heroApi === "normal" ? heroEnt : 201),
-      GetPlayerSelectedHero: () => "npc_dota_hero_juggernaut",
+      GetLocalPlayerPortraitUnit: () => (portraitUnit !== null ? portraitUnit : heroApi === "normal" ? heroEnt : 201),
+      GetPlayerName: (pid) => ({ 5: "AxePlayer", 6: "LinaPlayer" })[pid] || "Player" + pid,
+      GetPlayerSelectedHero: (pid) => heroByPid[pid] || "",
       GetSelectedHeroID: () => 8,
       IsValidPlayerID: (pid) => pid >= 0 && pid < 10,
       GetMaxPlayers: () => 24,
@@ -223,7 +240,7 @@ function makeSandbox(ctxPanel) {
       },
       GetTeam: (pid) => (pid === 0 ? (apiMode === "normal" ? localTeam : 0) : pid < 5 ? 2 : 3),
       IsSpectator: () => false,
-      GetKills: () => me.kills, GetDeaths: () => me.deaths, GetAssists: () => 0, GetLevel: () => me.level,
+      GetKills: () => me.kills, GetDeaths: () => me.deaths, GetAssists: () => 0, GetLevel: (pid) => (pid === 0 || !levelByPid[pid] ? me.level : levelByPid[pid]),
       GetLastHits: (pid) => (pid === 0 ? me.lh : 0), GetDenies: () => 0, GetGoldPerMin: () => 400, GetXPPerMin: () => 500, GetGold: () => 600,
       GetRespawnSeconds: (pid) => (pid === 0 ? me.respawn : (respawnByPid[pid] || 0)),
       CanPlayerBuyback: () => me.buyback,
@@ -1149,6 +1166,272 @@ runWall(0.3);
   assert.ok(/^\[DotaHelper\] отчёт \(тест\) · v/.test(rep[0]) && rep.some(m => /^\[DotaHelper\] · герой: HeroEntityIndex=5 npc_dota_hero_juggernaut/.test(m)),
     "отчёт: " + rep.join(" | "));
   W8.win.DeleteAsync(); runWall(0.3);
+}
+
+
+// ---------------- как на скриншоте из обычного матча ----------------
+// Entities.* молчат совсем (IsValidEntity «нет», имени нет, героев на карте 0), работают Players.*
+// и панели HUD: нижняя панель своего героя, верхняя панель с таймерами возрождения и полоски
+// здоровья над героями (DOTAHUDHeroHealthBars).
+{
+  const W9 = makeHud();
+  // нижняя панель
+  const lower = new Panel("Panel", W9.hud, "lower_hud");
+  function abilityPanel(parent, id, name, cls, item) {
+    const p = new Panel("DOTAAbilityPanel", parent, id);
+    const btn = new Panel("DOTAAbilityButton", p, "AbilityButton");
+    const img = new Panel(item ? "DOTAItemImage" : "DOTAAbilityImage", btn, item ? "ItemImage" : "AbilityImage");
+    if (item) img.itemname = name; else img.abilityname = name;
+    const cdp = new Panel("Panel", btn, "Cooldown");
+    const timer = new Panel("Label", cdp, "CooldownTimer");
+    const charges = new Panel("Label", p, "ItemCharges");
+    (cls || []).forEach(c => p.classes.add(c));
+    return { p, img, timer, charges };
+  }
+  const abil = new Panel("DOTAAbilityList", lower, "abilities");
+  abilityPanel(abil, "Ability0", "juggernaut_blade_fury", ["AbilityMaxLevel4"]);
+  const ward = abilityPanel(abil, "Ability1", "juggernaut_healing_ward", ["AbilityMaxLevel4", "no_level"]);
+  abilityPanel(abil, "Ability2", "juggernaut_blade_dance", ["AbilityMaxLevel4", "is_passive"]);
+  const omni = abilityPanel(abil, "Ability3", "juggernaut_omni_slash", ["AbilityMaxLevel3"]);
+  const inv = new Panel("DOTAInventory", lower, "inventory");
+  const list1 = new Panel("Panel", inv, "inventory_list"), list2 = new Panel("Panel", inv, "inventory_list2");
+  const midasP = abilityPanel(list1, "inventory_slot_0", "item_hand_of_midas", [], true);
+  const bkbP = abilityPanel(list1, "inventory_slot_1", "item_black_king_bar", [], true);
+  abilityPanel(list1, "inventory_slot_2", "", ["no_item"], true);
+  for (let i = 3; i < 6; i++) abilityPanel(list2, "inventory_slot_" + i, "", ["no_item"], true);
+  const tpP = abilityPanel(lower, "inventory_tpscroll_slot", "item_tpscroll", [], true);
+  tpP.charges.text = "2";
+  abilityPanel(lower, "inventory_neutral_slot", "", ["no_item"], true);
+  const hm = new Panel("DOTAHealthMana", lower, "health_mana");
+  const hpLabel = new Panel("Label", hm, "HealthLabel");
+  hpLabel.text = "640 / 1000";
+  // верхняя панель
+  const topRad = new Panel("Panel", W9.hud, "TopBarRadiantPlayersContainer"), topDire = new Panel("Panel", W9.hud, "TopBarDirePlayersContainer");
+  const slot = {};
+  for (let pid = 0; pid < 10; pid++) {
+    const sl = new Panel("DOTATopBarPlayer", pid < 5 ? topRad : topDire, (pid < 5 ? "RadiantPlayer" : "DirePlayer") + pid);
+    // у одного слота портрет лежит глубже, в обёртке (как SlantedContainerPanel в игре)
+    const wrap = pid === 9 ? new Panel("Panel", sl, "SlantedContainerPanel") : sl;
+    const img = new Panel("DOTAHeroImage", wrap, "HeroImage");
+    img.heroname = heroByPid[pid].replace("npc_dota_hero_", pid === 9 ? "" : "npc_dota_hero_");
+    const rt = new Panel("Panel", sl, "RespawnTimer");
+    slot[pid] = { sl, wrap, label: new Panel("Label", rt, "RespawnTimerLabel") };
+  }
+  // полоски здоровья над героями: где-то в окне, не в HUD
+  const hbRoot = new Panel("DOTAHUDHeroHealthBars", W9.win, "");
+  function healthBar(name, cls, x, y, hp, max) {
+    const b = new Panel("Panel", hbRoot, "");
+    ["HeroHealthBar"].concat(cls).forEach(c => b.classes.add(c));
+    const bg = new Panel("Panel", b, "HealthBarBG");
+    const nl = new Panel("Label", bg, "NameLabel"); nl.text = name;
+    const fg = new Panel("Panel", b, "HealthBarFG"), cont = new Panel("Panel", fg, "HPBarContainer");
+    const hpb = new Panel("ProgressBar", cont, "HPBar"); hpb.value = hp; hpb.max = max;
+    b.pos = { x, y }; b.w = 210; b.h = 105;
+    return b;
+  }
+  const myBar = healthBar("", ["FriendlyTeam", "LocalPlayer"], 2100, 1180, 640, 1000);
+  const axeBar = healthBar("AxePlayer", ["EnemyTeam"], 1300, 700, 820, 1300);
+  const linaBar = healthBar("LinaPlayer", ["EnemyTeam", "Hidden"], 40, 600, 500, 700);
+
+  // Entities слепые
+  const saveEnt9 = Object.assign({}, Entities);
+  for (const k of Object.keys(Entities)) Entities[k] = () => undefined;
+  Object.assign(Entities, { IsValidEntity: () => false, GetUnitName: () => "", GetAllHeroEntities: () => [],
+    GetAllEntitiesByClassname: () => [], GetAllBuildingEntities: () => [], GetAllCreatureEntities: () => [], GetPlayerOwnerID: () => -1 });
+  gameApi = "custom"; clock = 0.5; gameState = 10; screenWorld = true; ultState = 40;
+  for (const k of Object.keys(respawnByPid)) delete respawnByPid[k];
+  levelByPid[5] = 5; me.respawn = 0;
+  const DH9 = startInstance(W9.hud);
+  const S9 = DH9._settings();
+  Object.assign(S9.hero, { lowHp: 30, ult: true, items: true, itemMinCd: 25, midas: true, tp: true, tpEvery: 60, skillPoints: true, death: true,
+    killSound: "coins", deathSound: "stinger", respawnSound: "ready" });
+  Object.assign(S9.enemies, { list: true, listMode: "all", lastSeen: true, advantage: true, lvl6: true, forget: 180 });
+  Object.assign(S9.world, { on: true, enemies: true, allies: true, self: false, hpNum: true });
+  S9.timers.lotus.on = true; S9.sound = true;
+  W9.win.classes.add("DOTA_GAMEMODE_TURBO");
+  runWall(0.5, () => {});
+  const cards9 = new Set();
+  const step9 = (until, fn) => run(until, () => { if (fn) fn(); DH9._cards().forEach(c => cards9.add(c.key + " " + c.title)); });
+  const has9 = (re) => [...cards9].some(k => re.test(k));
+  step9(3);
+  // карта «dota» -> «start» с идущими часами: это не новый матч
+  gameApi = "vanilla";
+  step9(6);
+  assert.notStrictEqual(DH9._match().lastReset, "другая карта", "смена «dota» на «start» не сбрасывает матч");
+  assert.strictEqual(DH9._myHero(), -1, "Entities слепые: сущности героя нет");
+  assert.strictEqual(DH9._hero().snap.src, "HUD", "данные героя из нижней панели HUD");
+  assert.ok(DH9._match().mode && DH9._match().mode.id === "TURBO");
+
+  // список игроков и окно «Враги»
+  const R9 = DH9._roster();
+  assert.strictEqual(R9.list.length, 10, "10 игроков в списке");
+  assert.strictEqual(R9.by[5].name, "Axe");
+  assert.strictEqual(R9.by[5].level, 5);
+  assert.ok(R9.top.found && R9.top.slots === 10, "верхняя панель найдена: " + JSON.stringify(R9.top && R9.top.slots));
+  const rows = () => DH9._enemyRows();
+  assert.deepStrictEqual(Array.from(rows().map(r => r.name)), ["Axe", "Lina", "zuus", "tinker", "slark"], "в окне все враги по порядку");
+  const enemyWin = W9.hud.FindChildTraverse("DotaHelperMissing");
+  const winText = () => allPanels.filter(p => p.valid && p.type === "Label" && isInside(p, enemyWin) && p.parent.style.visibility !== "collapse").map(p => p.text);
+  assert.ok(winText().includes("Axe") && winText().includes("ур. 5 · на виду"), "окно «Враги»: " + winText().join("|"));
+  assert.strictEqual(enemyWin.children[0].children.find(c => c.type === "Label").text, "ВРАГИ");
+
+  // полоски над героями: Axe на экране, своя позиция из своей полоски
+  const hb = DH9._hb();
+  assert.ok(hb.root === hbRoot, "панель полосок найдена");
+  assert.strictEqual(hb.bars.length, 2, "видно 2 полоски (Lina скрыта): " + hb.bars.length);
+  assert.strictEqual(hb.bars.find(b => b.enemy).pid, 5, "полоска врага сопоставлена с Axe по имени игрока");
+  const ax = () => DH9._enemies().p5;
+  assert.ok(ax().seen && ax().zone === "mid", "Axe виден на миде: " + JSON.stringify({ seen: ax().seen, zone: ax().zone, why: ax().why }));
+  assert.ok(DH9._myPos(), "своя позиция из своей полоски");
+  assert.ok(DH9._hpNums().shown >= 1, "число HP над полоской врага");
+  assert.ok(allPanels.some(p => p.valid && p.type === "Label" && p.text === "820" && isInside(p, W9.hud)), "над Axe число 820");
+
+  // Axe ушёл в туман посреди экрана: серая иконка на миникарте и секундомер в окне
+  axeBar.classes.add("Hidden");
+  step9(11);
+  assert.ok(!ax().seen && ax().why === "ушёл в туман", "Axe в тумане: " + ax().why);
+  assert.ok(ax().mk && ax().mk.box.style.visibility === "visible", "серая иконка Axe на миникарте");
+  assert.ok(/^[45]с$/.test(rows()[0].time) && rows()[0].sub === "ур. 5 · мид", "строка Axe: " + JSON.stringify(rows()[0]));
+  // Lina показалась у края экрана и ушла за край: метки нет
+  linaBar.classes.delete("Hidden");
+  step9(12);
+  assert.ok(DH9._enemies().p6.seen, "Lina у края экрана видна");
+  linaBar.classes.add("Hidden");
+  step9(14);
+  assert.ok(DH9._enemies().p6.why === "ушёл с экрана" && DH9._enemies().p6.lastSeenClock === null, "ушла за край экрана: места нет");
+  // Axe снова на экране, камеру перебросили кликом по миникарте: это не туман
+  axeBar.classes.delete("Hidden");
+  step9(15);
+  camPos = [5000, 5000, 0];
+  axeBar.classes.add("Hidden");
+  step9(16);
+  assert.strictEqual(ax().why, "ушёл с экрана", "прыжок камеры — не туман");
+  camPos = [0, 0, 0];
+
+  // свой герой по нижней панели: ульта (API), BKB откатился, Мидас, ТП, очко навыка, малое HP
+  step9(20);
+  ultState = 0;
+  step9(21);
+  assert.ok(has9(/^ult@/), "ульта готова по GetPlayerUltimateStateOrTime");
+  bkbP.p.classes.add("in_cooldown"); bkbP.timer.text = "60";
+  step9(24);
+  bkbP.timer.text = "57";
+  step9(26);
+  bkbP.p.classes.delete("in_cooldown"); bkbP.timer.text = "";
+  step9(27);
+  assert.ok(has9(/^itemh:item_black_king_bar@\d+ Готов: Black King Bar$/), "BKB откатился: " + [...cards9].join(" | "));
+  assert.ok(has9(/^midas@/), "Мидас простаивает");
+  hpLabel.text = "100 / 1000";
+  step9(28);
+  assert.strictEqual(DH9._hero().lowHp, 10, "малое HP из подписи HealthLabel");
+  hpLabel.text = "640 / 1000";
+  ward.p.classes.add("could_level_up");
+  step9(42);
+  assert.ok(has9(/^sp@\d+ Очко навыка не вложено/), "очко навыка по классу could_level_up");
+  ward.p.classes.delete("could_level_up");
+  // ульта по панели, когда API молчит
+  ultState = undefined;
+  omni.p.classes.add("in_cooldown");
+  step9(44);
+  omni.p.classes.delete("in_cooldown");
+  step9(46);
+  assert.strictEqual([...cards9].filter(k => /^ult@/.test(k)).length, 2, "ульта по панели способностей");
+  // выбран курьер: панель показывает не героя, события предметов не срабатывают
+  portraitUnit = 777;
+  bkbP.p.classes.add("in_cooldown"); bkbP.timer.text = "80";
+  hpLabel.text = "50 / 1000";                                  // это HP курьера, не героя
+  step9(48);
+  assert.strictEqual(DH9._hero().lowHp, 0, "HP выбранного курьера не включает красную рамку");
+  hpLabel.text = "640 / 1000";
+  bkbP.p.classes.delete("in_cooldown");
+  step9(50);
+  assert.strictEqual([...cards9].filter(k => /^itemh:/.test(k)).length, 1, "панель курьера не путается с героем");
+  assert.strictEqual(DH9._hero().snap.mine, false);
+  portraitUnit = null;
+  // ТП кончился
+  tpP.p.classes.add("no_item"); tpP.img.itemname = "";
+  step9(100);
+  assert.ok(has9(/^tp@/), "нет телепорта по пустому слоту ТП");
+  // игра не отдаёт имена предметов: про ТП ничего не известно, ложного «Нет телепорта» нет
+  tpP.p.classes.delete("no_item");
+  const savedNames = [midasP, bkbP].map(x => x.img.itemname);
+  midasP.img.itemname = ""; bkbP.img.itemname = "";
+  step9(101);
+  assert.strictEqual(DH9._hero().snap.tp, null, "без имён предметов ТП неизвестен");
+  midasP.img.itemname = savedNames[0]; bkbP.img.itemname = savedNames[1];
+  // Турбо: лотосы каждые 1,5 минуты
+  assert.ok(has9(/^lotus@90 /), "лотос в 1:30 в Турбо: " + [...cards9].filter(k => /lotus/.test(k)).join(","));
+
+  // убийство, смерть и возрождение: звуки
+  sounds.length = 0;
+  me.kills += 1;
+  step9(102);
+  assert.ok(sounds.includes("General.Coins"), "звук убийства: " + sounds.join(","));
+  me.deaths += 1; me.respawn = 20;
+  step9(104);
+  assert.ok(sounds.includes("ui.death_stinger"), "звук смерти: " + sounds.join(","));
+  assert.ok(has9(/^death@/), "карточка смерти");
+  me.respawn = 0;
+  step9(105);
+  assert.ok(sounds.includes("Stinger.MatchReady"), "звук возрождения: " + sounds.join(","));
+  S9.hero.respawnSound = "off"; me.respawn = 5; step9(106); me.respawn = 0; sounds.length = 0; step9(106.5);
+  assert.ok(!sounds.includes("Stinger.MatchReady"), "звук возрождения выключается");
+
+  // враги: 6 уровень, двое мертвы (один — только по верхней панели), перевес 5 на 3
+  levelByPid[5] = 6;
+  step9(107);
+  assert.ok(has9(/^elvl6_5 У врага 6 уровень: Axe$/), "6 уровень у врага");
+  respawnByPid[7] = 30;
+  slot[8].sl.classes.add("Dead"); slot[8].label.text = "25";
+  step9(108);
+  assert.ok(R9.by[8].dead && R9.by[8].respawn === 25, "мёртв по верхней панели: " + JSON.stringify(R9.by[8]));
+  assert.ok(has9(/^adv@\d+ Перевес: 5 на 3$/), "перевес: " + [...cards9].filter(k => /adv|dis/.test(k)).join(","));
+  const tinker = rows().find(r => r.name === "tinker");
+  assert.ok(tinker.dead && tinker.time === "0:25" && /мёртв/.test(tinker.sub), "Tinker мёртв, таймер возрождения: " + JSON.stringify(tinker));
+  delete respawnByPid[7]; slot[8].sl.classes.delete("Dead"); slot[8].label.text = "";
+  step9(109);
+  // режим окна «только мёртвые и пропавшие»
+  // (у Slark класс Dead на обёртке портрета, имя героя в слоте без префикса npc_dota_hero_)
+  S9.enemies.listMode = "missing";
+  slot[9].wrap.classes.add("Dead"); slot[9].label.text = "12";
+  step9(110);
+  assert.deepStrictEqual(Array.from(rows().map(r => r.name)), ["slark"], "только мёртвые и пропавшие: " + rows().map(r => r.name));
+  assert.strictEqual(rows()[0].time, "0:12");
+  slot[9].wrap.classes.delete("Dead"); slot[9].label.text = ""; S9.enemies.listMode = "all";
+
+  // проверка API на главной
+  DH9._toggleMenu();
+  W9.hud.FindChildTraverse("DotaHelperTab_home").events.onactivate();
+  runWall(0.3);
+  const home9 = allPanels.filter(p => p.valid && p.type === "Label" && isInside(p, W9.hud)).map(p => p.text).join("\n");
+  assert.ok(/враги: 5 шт · уровни 6,\d,\d,\d,\d · мертвы 0/.test(home9), "строка про врагов:\n" + home9.split("\n").filter(t => /^враги/.test(t)).join("\n"));
+  assert.ok(/верхняя панель: слотов 10 · мёртвых 0 · ульта \(API\) нет/.test(home9), "строка про верхнюю панель");
+  assert.ok(/нижняя панель: способностей 4 \(ульта juggernaut_omni_slash\) · предметов 2 · ТП нет · HP 640\/1000/.test(home9),
+    "строка про нижнюю панель:\n" + home9.split("\n").filter(t => /^нижняя/.test(t)).join("\n"));
+  assert.ok(/полоски над героями: панель найдена · видно 1 \(врагов 0\)/.test(home9), "строка про полоски");
+  assert.ok(/из нижней панели HUD/.test(home9), "«Данные героя» на главной");
+  // значения справа не обрезаются: ширина по остатку строки, перенос строк
+  const kvVal = allPanels.find(p => p.valid && p.type === "Label" && p.text === "из нижней панели HUD" && isInside(p, W9.hud));
+  assert.strictEqual(kvVal.style.width, "fill-parent-flow(1.0)");
+  assert.strictEqual(kvVal.parent.children[0].style.width, "46%");
+  // выбор звука в меню сразу проигрывает его
+  W9.hud.FindChildTraverse("DotaHelperTab_hero").events.onactivate();
+  runWall(0.2);
+  sounds.length = 0;
+  W9.hud.FindChildTraverse("DHc_hero_killSound").events.onactivate();
+  runWall(0.1);
+  W9.hud.FindChildTraverse("DHopt_trophy").events.onactivate();
+  runWall(0.1);
+  assert.strictEqual(S9.hero.killSound, "trophy");
+  assert.ok(sounds.includes("ui.trophy_levelup"), "выбранный звук проигран: " + sounds.join(","));
+  sounds.length = 0;
+  W9.hud.FindChildTraverse("DotaHelperSndDeath").events.onactivate();
+  assert.ok(sounds.includes("ui.death_stinger"), "кнопка «Смерть» проигрывает звук смерти");
+  DH9._toggleMenu();
+
+  Object.assign(Entities, saveEnt9);
+  gameApi = "custom"; screenWorld = false; ultState = undefined;
+  W9.win.DeleteAsync(); runWall(0.3);
 }
 
 const errors2 = msgs.filter(m => !known.test(m) && !/тестовая ошибка/.test(m) && !/авто-принятие|матч принят/.test(m));
