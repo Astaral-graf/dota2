@@ -8,6 +8,8 @@
 #     хранятся три последние). Внутрь Minify\mods копию не кладёт: Minify принял бы её за второй мод.
 #  4. Заменяет файлы мода новыми. Если что-то пошло не так, возвращает старые из копии.
 #  5. Предлагает открыть Minify, чтобы нажать «Пропатчить».
+# Перед этим удаляет остатки неудачной сборки Minify (vpk_build и dota_addons\minify):
+# сам Minify чистит их только после успешного патча.
 # Настройки мода не трогает: Minify хранит их у себя (config\minify_config.json),
 # а меню мода в игре хранит свои в Dota.
 # Скрипт ходит только на github.com (codeload и raw.githubusercontent.com) и меняет только
@@ -95,6 +97,32 @@ function Count-Files([string]$dir) {
   return @(Get-ChildItem -LiteralPath $dir -Recurse -Force -File).Count
 }
 
+# Остатки сборки Minify. Эти временные папки Minify удаляет сам, но только после успешного
+# патча. Если патч упал, в них остаются файлы, и они попадают в каждую следующую сборку:
+# так старый hud_reborn.xml ронял патч даже с выключенной галочкой и выключенным модом.
+# Удаляем только эти папки; сам компилятор (config\rescomproot\game\bin) не трогаем.
+function Clear-MinifyLeftovers([string]$minifyRoot) {
+  $paths = @(
+    (Join-Path $minifyRoot 'vpk_build'),
+    (Join-Path $minifyRoot 'vpk_replace'),
+    (Join-Path $minifyRoot 'vpk_merge'),
+    (Join-Path $minifyRoot 'config/rescomproot/content/dota_addons/minify'),
+    (Join-Path $minifyRoot 'config/rescomproot/game/dota_addons/minify')
+  )
+  $pf = ${env:ProgramFiles(x86)}
+  if ($pf) {
+    $dota = Join-Path $pf 'Steam/steamapps/common/dota 2 beta'
+    $paths += (Join-Path $dota 'content/dota_addons/minify'), (Join-Path $dota 'game/dota_addons/minify')
+  }
+  $removed = 0
+  foreach ($p in $paths) {
+    if (-not (Test-Path -LiteralPath $p)) { continue }
+    try { Remove-Item -LiteralPath $p -Recurse -Force; $removed++ }
+    catch { Say "Не смог удалить $p (закрой Minify и запусти ещё раз)" 'Yellow' }
+  }
+  if ($removed) { Say "Убрал остатки прошлой сборки Minify (папок: $removed). Следующий патч соберётся с чистого листа." 'Green' }
+}
+
 # GitHub отдаёт файлы только по TLS 1.2+, а старый PowerShell 5 по умолчанию его не включает
 try {
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -116,6 +144,10 @@ try {
   $local = Get-ModVersion $ModDir
   Say "Папка мода: $ModDir"
   Say "Твоя версия: v$local"
+  $minifyRoot = Split-Path -Parent (Split-Path -Parent $ModDir)
+  if ((Split-Path -Leaf (Split-Path -Parent $ModDir)) -eq 'mods' -and (Test-Path -LiteralPath (Join-Path $minifyRoot 'config'))) {
+    Clear-MinifyLeftovers $minifyRoot
+  }
 
   # 1. Номер версии на GitHub: маленький файл, чтобы не качать архив зря
   $remote = $null
@@ -222,7 +254,6 @@ try {
   Say ''
   Say 'Осталось пропатчить: в Minify нажми «Пропатчить» (Dota при этом должна быть закрыта).' 'Yellow'
   if (Get-Process -Name 'dota2' -ErrorAction SilentlyContinue) { Say 'Dota сейчас запущена: закрой её перед патчем.' 'Yellow' }
-  $minifyRoot = Split-Path -Parent (Split-Path -Parent $ModDir)
   $exe = Join-Path $minifyRoot 'Minify.exe'
   if (Get-Process -Name 'Minify' -ErrorAction SilentlyContinue) {
     Say 'Minify уже открыт: нажми в нём «Пропатчить».' 'Yellow'
