@@ -123,6 +123,20 @@ function Clear-MinifyLeftovers([string]$minifyRoot) {
   if ($removed) { Say "Убрал остатки прошлой сборки Minify (папок: $removed). Следующий патч соберётся с чистого листа." 'Green' }
 }
 
+# Папка Minify: первая папка выше мода, в которой есть mods и config.
+# Ищем вверх, а не берём «папку над mods»: .bat могли запустить из копии репозитория,
+# распакованной прямо в mods (mods\dota2-main\Dota Helper HUD).
+function Find-MinifyRoot([string]$dir) {
+  $d = Split-Path -Parent $dir
+  while ($d) {
+    if ((Test-Path -LiteralPath (Join-Path $d 'mods')) -and (Test-Path -LiteralPath (Join-Path $d 'config'))) { return $d }
+    $up = Split-Path -Parent $d
+    if (-not $up -or $up -eq $d) { break }
+    $d = $up
+  }
+  return $null
+}
+
 # GitHub отдаёт файлы только по TLS 1.2+, а старый PowerShell 5 по умолчанию его не включает
 try {
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -141,13 +155,23 @@ try {
     Say 'Файл «Обновить мод.bat» должен лежать в Minify\mods\Dota Helper HUD рядом с manifest.json.' 'Yellow'
     Done 2
   }
+  $minifyRoot = Find-MinifyRoot $ModDir
+  if ($minifyRoot) {
+    $modsDir = [IO.Path]::GetFullPath((Join-Path $minifyRoot 'mods'))
+    $holder = Split-Path -Parent $ModDir
+    if ($holder.TrimEnd('\', '/') -ne $modsDir.TrimEnd('\', '/')) {
+      # запустили из копии репозитория внутри mods: обновляем настоящую папку мода
+      $real = Join-Path $modsDir $RepoModFolder
+      Say "Этот файл лежит не в папке мода, а в копии репозитория: $holder" 'Yellow'
+      Say 'Эта копия не мод: удали её из mods и сними её галочку в Minify, если она там есть.' 'Yellow'
+      if (-not (Test-Path -LiteralPath $real)) { [void](New-Item -ItemType Directory -Path $real) }
+      $ModDir = $real
+    }
+    Clear-MinifyLeftovers $minifyRoot
+  }
   $local = Get-ModVersion $ModDir
   Say "Папка мода: $ModDir"
   Say "Твоя версия: v$local"
-  $minifyRoot = Split-Path -Parent (Split-Path -Parent $ModDir)
-  if ((Split-Path -Leaf (Split-Path -Parent $ModDir)) -eq 'mods' -and (Test-Path -LiteralPath (Join-Path $minifyRoot 'config'))) {
-    Clear-MinifyLeftovers $minifyRoot
-  }
 
   # 1. Номер версии на GitHub: маленький файл, чтобы не качать архив зря
   $remote = $null
@@ -254,11 +278,11 @@ try {
   Say ''
   Say 'Осталось пропатчить: в Minify нажми «Пропатчить» (Dota при этом должна быть закрыта).' 'Yellow'
   if (Get-Process -Name 'dota2' -ErrorAction SilentlyContinue) { Say 'Dota сейчас запущена: закрой её перед патчем.' 'Yellow' }
-  $exe = Join-Path $minifyRoot 'Minify.exe'
   if (Get-Process -Name 'Minify' -ErrorAction SilentlyContinue) {
     Say 'Minify уже открыт: нажми в нём «Пропатчить».' 'Yellow'
-  } elseif (-not $NoPause -and (Test-Path -LiteralPath $exe)) {
-    if (Ask 'Открыть Minify?' $true) { Start-Process -FilePath $exe -WorkingDirectory $minifyRoot }
+  } elseif ($minifyRoot -and -not $NoPause) {
+    $exe = Join-Path $minifyRoot 'Minify.exe'
+    if ((Test-Path -LiteralPath $exe) -and (Ask 'Открыть Minify?' $true)) { Start-Process -FilePath $exe -WorkingDirectory $minifyRoot }
   }
   Done 0
 } catch {
