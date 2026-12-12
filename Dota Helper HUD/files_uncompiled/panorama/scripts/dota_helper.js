@@ -1,5 +1,5 @@
 "use strict";
-// Dota Helper HUD v3.3: меню в стиле чит-меню, таймеры, оповещения, окна, которые можно
+// Dota Helper HUD v3.3.4: меню в стиле чит-меню, таймеры, оповещения, окна, которые можно
 // перетаскивать мышью, полоски над героями (ТП, Eul, BKB), трейлы курсора, последнее место
 // врагов на миникарте.
 //
@@ -9,7 +9,7 @@
 // последним, и считает секунды. Дополнительно он сверяет координаты с радиусом обзора
 // союзников и не записывает точку, которую союзники видеть не могли.
 
-var DH_VERSION = "3.3.3";
+var DH_VERSION = "3.3.4";
 // Номер последней версии на GitHub. Из игры мод только сверяет номер: менять файлы на диске
 // Panorama не умеет. Сам мод обновляет файл «Обновить мод.bat» в папке мода.
 var DH_UPDATE_URL = "https://raw.githubusercontent.com/Astaral-graf/dota2/main/Dota%20Helper%20HUD/version.txt";
@@ -206,17 +206,27 @@ var DH = (function () {
   }
 
   // ---------------- настройки ----------------
-  // Настройки из меню сохраняются сразу в три места, при загрузке берётся первое найденное:
-  //  1) $.persistentStorage — хранилище Panorama, переживает перезапуск Dota (если оно есть в игре);
-  //  2) GameUI.CustomUIConfig() — общий объект интерфейса, живёт, пока открыта Dota;
-  //  3) атрибут на корневой панели окна, в котором живёт HUD.
-  // Вместе с настройками запоминается текст настроек Minify. Если потом поменять что-то в Minify
-  // и пропатчить, изменённые там значения перекроют сохранённые, остальные останутся.
+  // Порядок при запуске: стандартные значения → настройки Minify → код настроек из Minify →
+  // то, что мод запомнил, пока Dota открыта.
+  //
+  // Dota не даёт моду интерфейса записать что-то на диск ($.persistentStorage в игре нет), поэтому
+  // изменения из меню живут только до перезапуска Dota. Пока она открыта, мод держит их в
+  // GameUI.CustomUIConfig() и в атрибуте корневой панели окна HUD.
+  // Навсегда настройки сохраняются через «код настроек»: меню собирает отличия от стандартных
+  // значений в строку из латинских букв, цифр, «-» и «_». Её вставляют в Minify (поле «Код
+  // настроек» у мода) и патчат. Minify вписывает код в скрытую метку HUD (cfg=...), и при каждом
+  // запуске мод начинает с него.
+  // Вместе с кодом запоминаются настройки Minify на тот момент. Если потом поменять что-то в
+  // Minify и пропатчить, изменённые там значения перекроют код, остальные останутся.
   var STORE_KEY = "dota_helper_settings_v3";
+  var CODE_TAG = "DH1";
+  var B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  var MKEYS = ["trail", "runelead", "lastseen", "accept", "acceptdelay", "key", "flash"];
   var ctx = $.GetContextPanel();
   var shared = getShared();
-  var minifyLoaded = false, minifyText = "";
+  var minifyLoaded = false, minifyText = "", minifyKV = {};
   var store = { from: "", where: "", dirty: false, savedAt: 0, writes: 0 };
+  var code = { raw: "", ok: false, n: 0, err: "", diff: "" };     // код настроек из Minify
   var S = loadSettings();
 
   function getShared() {
@@ -299,6 +309,103 @@ var DH = (function () {
     } catch (e) { return null; }
   }
 
+  // ---- код настроек ----
+  function b64enc(s) {
+    var out = "";
+    for (var i = 0; i < s.length; i += 3) {
+      var a = s.charCodeAt(i), b = i + 1 < s.length ? s.charCodeAt(i + 1) : -1, c = i + 2 < s.length ? s.charCodeAt(i + 2) : -1;
+      var n = (a << 16) | ((b < 0 ? 0 : b) << 8) | (c < 0 ? 0 : c);
+      out += B64.charAt((n >> 18) & 63) + B64.charAt((n >> 12) & 63);
+      if (b >= 0) out += B64.charAt((n >> 6) & 63);
+      if (c >= 0) out += B64.charAt(n & 63);
+    }
+    return out;
+  }
+  function b64dec(s) {
+    var out = "", buf = 0, bits = 0;
+    for (var i = 0; i < s.length; i++) {
+      var v = B64.indexOf(s.charAt(i));
+      if (v < 0) return null;
+      buf = (buf << 6) | v;
+      bits += 6;
+      if (bits >= 8) { bits -= 8; out += String.fromCharCode((buf >> bits) & 255); buf &= (1 << bits) - 1; }
+    }
+    return out;
+  }
+  // контрольная сумма: 4 знака в конце кода, ловит обрезанный или испорченный код
+  function sum4(s) {
+    var h = 7;
+    for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 16777213;
+    return B64.charAt((h >> 18) & 63) + B64.charAt((h >> 12) & 63) + B64.charAt((h >> 6) & 63) + B64.charAt(h & 63);
+  }
+  function roundDeep(v) {
+    if (typeof v === "number") return Math.round(v * 10000) / 10000;
+    if (Array.isArray(v)) return v.map(roundDeep);
+    if (v && typeof v === "object") { var o = {}; for (var k in v) o[k] = roundDeep(v[k]); return o; }
+    return v;
+  }
+  // отличия cur от def (только ключи, которые есть в def); undefined — отличий нет
+  function diffOf(cur, def) {
+    if (def && typeof def === "object" && !Array.isArray(def) && cur && typeof cur === "object" && !Array.isArray(cur)) {
+      var o = {}, n = 0;
+      for (var k in def) {
+        if (!Object.prototype.hasOwnProperty.call(cur, k)) continue;
+        var d = diffOf(cur[k], def[k]);
+        if (d !== undefined) { o[k] = d; n++; }
+      }
+      return n ? o : undefined;
+    }
+    cur = roundDeep(cur);
+    return JSON.stringify(cur) === JSON.stringify(def) ? undefined : cur;
+  }
+  function leaves(o) {
+    if (!o || typeof o !== "object" || Array.isArray(o)) return 1;
+    var n = 0;
+    for (var k in o) n += leaves(o[k]);
+    return n;
+  }
+  // настройки Minify без кода: по ним видно, меняли ли что-то в Minify после копирования кода
+  function baseOf(kv) {
+    return MKEYS.map(function (k) { return k + "=" + (given(kv[k]) ? kv[k] : ""); }).join(";");
+  }
+  function encodeCode(s, kv) {
+    var json = JSON.stringify({ s: diffOf(s, DH_DEFAULTS) || {}, b: MKEYS.map(function (k) { return given(kv[k]) ? String(kv[k]) : ""; }) });
+    json = json.replace(/[\u007f-￿]/g, function (ch) { return "\\u" + ("000" + ch.charCodeAt(0).toString(16)).slice(-4); });
+    var body = b64enc(json);
+    return CODE_TAG + body + sum4(body);
+  }
+  function decodeCode(raw) {
+    var c = String(raw || "").replace(/[^A-Za-z0-9_\-]/g, "");
+    if (!c) return null;
+    if (c.substr(0, CODE_TAG.length) !== CODE_TAG || c.length < CODE_TAG.length + 6) return { err: "это не код Dota Helper" };
+    var body = c.substring(CODE_TAG.length, c.length - 4);
+    if (sum4(body) !== c.substr(c.length - 4)) return { err: "код обрезан или с опечаткой" };
+    var json = b64dec(body);
+    var o = json === null ? null : safe(function () { return JSON.parse(json); }, null);
+    if (!o || !o.s || typeof o.s !== "object" || Array.isArray(o.s)) return { err: "код не читается" };
+    var b = {};
+    if (Array.isArray(o.b)) MKEYS.forEach(function (k, i) { b[k] = o.b[i] === undefined ? "" : String(o.b[i]); });
+    return { s: o.s, b: b, n: Object.keys(o.s).length ? leaves(o.s) : 0, code: c };
+  }
+  // какие настройки Minify поменяли после копирования кода: для applyMinify(.., only)
+  function sinceExport(kv, b) {
+    var only = {};
+    MKEYS.forEach(function (k) { only[k] = b[k] ? b[k] : kv[k]; });   // неизвестное «тогда» считаем неизменным
+    return only;
+  }
+  function currentCode() { return encodeCode(S, minifyKV); }
+  // совпадает ли код в Minify с тем, что сейчас в меню
+  function codeSynced() {
+    var d = JSON.stringify(diffOf(S, DH_DEFAULTS) || {});
+    if (!code.ok) return d === "{}";
+    return d === code.diff;
+  }
+  function codeText() {
+    if (code.err) return "ошибка: " + code.err;
+    if (!code.raw) return "не вставлен";
+    return code.n ? "применён, настроек: " + code.n : "применён (всё стандартное)";
+  }
+
   function readStored() {
     var places = [
       ["постоянное хранилище", function () { var p = pstore(); return p ? p.getItem(STORE_KEY) : null; }],
@@ -315,7 +422,7 @@ var DH = (function () {
   }
 
   function writeStored() {
-    var raw = JSON.stringify({ v: 3, base: minifyText, s: S });
+    var raw = JSON.stringify({ v: 3, base: minifyText, cfg: code.raw, s: S });
     var where = [];
     var p = pstore();
     if (p) { try { p.setItem(STORE_KEY, raw); where.push("постоянно"); } catch (e) { logErr("persistentStorage", e); } }
@@ -331,27 +438,40 @@ var DH = (function () {
   function loadSettings() {
     var s = clone(DH_DEFAULTS);
     var mf = readMinify();
-    minifyText = mf ? mf.text : "";
+    minifyKV = mf ? mf.kv : {};
+    minifyText = mf ? baseOf(mf.kv) : "";
     applyMinify(s, mf);
+    code = { raw: given(minifyKV.cfg) ? String(minifyKV.cfg).trim() : "", ok: false, n: 0, err: "", diff: "" };
+    var c = code.raw ? decodeCode(code.raw) : null;
+    if (c && c.err) code.err = c.err;
+    else if (c) {
+      merge(s, c.s);
+      applyMinify(s, mf, sinceExport(minifyKV, c.b));
+      code.ok = true;
+      code.n = c.n;
+    }
+    code.diff = JSON.stringify(diffOf(s, DH_DEFAULTS) || {});
     var rec = readStored();
-    store.from = "";
-    if (rec) {
+    store.from = code.ok ? "код из Minify" : "";
+    // запомненное в этой сессии Dota главнее кода, если код с тех пор не меняли
+    if (rec && (rec.cfg === undefined || rec.cfg === code.raw)) {
       merge(s, rec.s);
       store.from = rec.from;
-      if (mf && rec.base !== mf.text) applyMinify(s, mf, parseKV(rec.base || ""));
+      if (mf && rec.base !== minifyText) applyMinify(s, mf, parseKV(rec.base || ""));
     }
     return s;
   }
 
-  // каждое изменение сразу попадает в общий объект, на диск пишем не чаще раза в секунду
+  // каждое изменение сразу попадает в общий объект, остальные места обновляем не чаще раза в секунду
   function save() {
     shared.settings = clone(S);
     store.dirty = true;
   }
   function flushSave(force) { if (store.dirty && (force || wall() - store.savedAt > 1)) writeStored(); }
   function storeText() {
-    if (!store.writes) return store.from ? "загружены: " + store.from : "по умолчанию";
-    return store.where === "постоянно" ? "сохраняются навсегда" : "сохраняются до перезапуска Dota";
+    if (!store.writes) return store.from ? "загружены: " + store.from : (code.err ? "стандартные (код не подошёл)" : "стандартные + Minify");
+    if (store.where === "постоянно") return "сохраняются навсегда";
+    return codeSynced() ? "сохранены: код в Minify совпадает" : "до перезапуска Dota: перенеси код в Minify";
   }
 
   // ---------------- состояние ----------------
@@ -365,7 +485,7 @@ var DH = (function () {
   var roshanKilledAt = null, roshanManual = false, roshanKills = 0, roshanWin = [0, 0];
   var M = { state: -1, clock: null, map: "", mapKind: "dota", spectator: false, team: 0, hero: -1, lp: -1,
     paused: false, players: 0, bots: 0, lastClock: null, playersAt: -1, resets: 0, lastReset: "",
-    mode: null, modeAt: -99, modeOverride: "auto", sawPick: false, preFirst: null, sig: "" };
+    mode: null, modeAt: -99, modeOverride: "auto", sawPick: false, preFirst: null, sig: "", diagDumped: false };
   var DIAG = { ticks: 0, last: "", lastAt: 0, count: 0 };
   var heroCache = { tick: -1, v: -1 };
   var H = newHeroState();
@@ -393,20 +513,64 @@ var DH = (function () {
     if (name) { try { Game.EmitSound(name); } catch (e) { logErr("sound", e); } }
   }
 
-  // Свой игрок и герой. Основной способ — Players.*, запасные — Game.GetLocalPlayerInfo() и
-  // портрет выбранного юнита: в разных режимах (демо героя, обычный матч, Турбо) игра заполняет
-  // эти данные в разное время, поэтому проверяем все.
+  // Свой игрок и герой. Игра заполняет эти данные в разное время и в разных режимах по-разному
+  // (демо героя, обычный матч, Турбо), поэтому способов несколько: берём первый, что сработал,
+  // и запоминаем какой (видно в «Главная → Состояние мода» и в отчёте в консоли).
+  var LP_WAYS = [
+    ["Players.GetLocalPlayer", function () { return Players.GetLocalPlayer(); }],
+    ["Game.GetLocalPlayerID", function () { return Game.GetLocalPlayerID(); }],
+    ["GetLocalPlayerInfo", function () { var i = Game.GetLocalPlayerInfo(); return i ? i.player_id : -1; }],
+    ["player_is_local", function () {
+      var ids = Game.GetAllPlayerIDs() || [];
+      for (var i = 0; i < ids.length; i++) { var inf = Game.GetPlayerInfo(ids[i]); if (inf && inf.player_is_local) return ids[i]; }
+      return -1;
+    }]
+  ];
+  var lpSrc = "";
   function localPlayer() {
-    var id = safe(function () { return Players.GetLocalPlayer(); }, -1);
-    if (!(id >= 0)) id = safe(function () { return Game.GetLocalPlayerID(); }, -1);
-    if (!(id >= 0)) {
-      var info = safe(function () { return Game.GetLocalPlayerInfo(); }, null);
-      if (info && info.player_id >= 0) id = info.player_id;
+    for (var i = 0; i < LP_WAYS.length; i++) {
+      var id = safe(LP_WAYS[i][1], -1);
+      if (typeof id === "number" && id >= 0) { lpSrc = LP_WAYS[i][0]; return id; }
     }
-    return typeof id === "number" && id >= 0 ? id : -1;
+    lpSrc = "не найден";
+    return -1;
   }
 
-  function isEnt(e) { return typeof e === "number" && e > 0 && !!safe(function () { return Entities.IsValidEntity(e); }, false); }
+  // Entities.IsValidEntity может не быть или не ответить: тогда годится юнит, у которого есть имя
+  function isEnt(e) {
+    if (typeof e !== "number" || !(e > 0)) return false;
+    var v = safe(function () { return Entities.IsValidEntity(e); }, null);
+    if (typeof v === "boolean") return v;
+    if (typeof v === "number") return v !== 0;
+    var n = safe(function () { return Entities.GetUnitName(e); }, "");
+    return typeof n === "string" && n !== "";
+  }
+  function unitName(e) { return safe(function () { return Entities.GetUnitName(e); }, "") || ""; }
+  function realHeroOf(e, pid) {
+    return isEnt(e) && !!safe(function () { return Entities.IsRealHero(e) && !Entities.IsIllusion(e) && Entities.GetPlayerOwnerID(e) === pid; }, false);
+  }
+  // среди всех героев на карте: свой настоящий герой (если их несколько, как у Meepo, — тот, что выбран)
+  function heroFromList(pid) {
+    var want = safe(function () { return Players.GetPlayerSelectedHero(pid); }, "") || "";
+    var best = -1, bestName = "";
+    (safe(function () { return Entities.GetAllHeroEntities(); }, []) || []).forEach(function (e) {
+      if (!realHeroOf(e, pid)) return;
+      var n = unitName(e);
+      if (best < 0 || (want && n === want && bestName !== want)) { best = e; bestName = n; }
+    });
+    return best;
+  }
+  // [название, функция(pid), нужна проверка «это мой настоящий герой»]
+  var HERO_WAYS = [
+    ["Players.GetPlayerHeroEntityIndex", function (pid) { return Players.GetPlayerHeroEntityIndex(pid); }, false],
+    ["GetLocalPlayerInfo", function () { var i = Game.GetLocalPlayerInfo(); return i ? i.player_selected_hero_entity_index : -1; }, false],
+    ["GetPlayerInfo", function (pid) { var i = Game.GetPlayerInfo(pid); return i ? i.player_selected_hero_entity_index : -1; }, false],
+    ["портрет", function () { return Players.GetLocalPlayerPortraitUnit(); }, true],
+    ["список героев", heroFromList, false],
+    ["выделение", function (pid) { var l = Players.GetSelectedEntities(pid); return l && l.length ? l[0] : -1; }, true],
+    ["Players.GetQueryUnit", function (pid) { return Players.GetQueryUnit(pid); }, true]
+  ];
+  var heroSrc = "";
 
   function myHero() {
     if (heroCache.tick === DIAG.ticks) return heroCache.v;
@@ -416,14 +580,13 @@ var DH = (function () {
   }
   function findMyHero() {
     var pid = localPlayer();
-    if (pid < 0) return -1;
-    var ent = safe(function () { return Players.GetPlayerHeroEntityIndex(pid); }, -1);
-    if (isEnt(ent)) return ent;
-    var info = safe(function () { return Game.GetLocalPlayerInfo(); }, null);
-    ent = info ? info.player_selected_hero_entity_index : -1;
-    if (isEnt(ent)) return ent;
-    ent = safe(function () { return Players.GetLocalPlayerPortraitUnit(); }, -1);
-    if (isEnt(ent) && safe(function () { return Entities.IsRealHero(ent) && Entities.GetPlayerOwnerID(ent) === pid; }, false)) return ent;
+    if (pid < 0) { heroSrc = "нет номера игрока"; return -1; }
+    for (var i = 0; i < HERO_WAYS.length; i++) {
+      var w = HERO_WAYS[i];
+      var ent = safe(function () { return w[1](pid); }, -1);
+      if (w[2] ? realHeroOf(ent, pid) : isEnt(ent)) { heroSrc = w[0]; return ent; }
+    }
+    heroSrc = "не найден";
     return -1;
   }
 
@@ -439,36 +602,107 @@ var DH = (function () {
     return known(t) ? t : 0;
   }
 
-  // Режим матча: HUD получает класс DOTA_GAMEMODE_<режим> (Турбо — DOTA_GAMEMODE_TURBO).
+  // Режим матча: Dota вешает класс DOTA_GAMEMODE_<режим> (Турбо — DOTA_GAMEMODE_TURBO) на HUD
+  // или панель выше: по нему Valve в своём CSS прячет и показывает части интерфейса. Где именно он
+  // висит, точно не известно, поэтому смотрим все панели от скрипта до корня окна и всех детей
+  // HUD. Если нашёлся класс Турбо, это Турбо, даже если рядом есть другой.
   var MODES = [["TURBO", "Турбо"], ["ALL_DRAFT", "All Pick"], ["AP", "All Pick"], ["SD", "Single Draft"],
     ["RD", "Random Draft"], ["CM", "Captains Mode"], ["CD", "Captains Draft"], ["AR", "All Random"],
     ["ABILITY_DRAFT", "Ability Draft"], ["ARDM", "All Random Deathmatch"], ["1V1MID", "1 на 1 мид"],
     ["MO", "Mid Only"], ["LP", "Least Played"], ["BD", "Balanced Draft"], ["REVERSE_CM", "Reverse CM"],
     ["TUTORIAL", "Обучение"], ["EVENT", "Ивент"], ["CUSTOM", "Кастомная игра"]];
-  function detectMode() {
-    var p = hud || findHud(), n = 0;
-    while (p && n < 16) {
-      for (var i = 0; i < MODES.length; i++) {
-        var cls = "DOTA_GAMEMODE_" + MODES[i][0];
-        if (safe(function () { return p.BHasClass(cls); }, false)) return { id: MODES[i][0], name: MODES[i][1] };
-      }
-      p = safe(function () { return p.GetParent(); }, null);
-      n++;
+  function panelName(p) { return safe(function () { return p.id || p.paneltype || "?"; }, "?") || "?"; }
+  function modePanels() {
+    var list = [], p = ctx, n = 0;
+    while (p && n < 40) { list.push(p); p = safe(function () { return p.GetParent(); }, null); n++; }
+    var h = hud || findHud();
+    if (h) {
+      list.push(h);
+      (safe(function () { return h.Children(); }, []) || []).forEach(function (c) { list.push(c); });
     }
-    return null;
+    return list;
+  }
+  function detectMode() {
+    var found = {}, any = false;
+    modePanels().forEach(function (p) {
+      MODES.forEach(function (m) {
+        if (found[m[0]]) return;
+        if (safe(function () { return p.BHasClass("DOTA_GAMEMODE_" + m[0]); }, false)) { found[m[0]] = panelName(p); any = true; }
+      });
+    });
+    if (!any) return null;
+    var pick = null, all = [];
+    MODES.forEach(function (m) { if (found[m[0]]) { all.push(m[0]); if (!pick) pick = m; } });
+    return { id: pick[0], name: pick[1], where: found[pick[0]], all: all.join(", ") };
   }
 
-  // Турбо: выбор в меню > класс HUD > длина подготовки (в Турбо часы стартуют с -1:00, в
-  // обычной игре с -1:30; годится, только если мод видел переход от выбора героев).
+  // Турбо по пассивному золоту. С патча 7.42 оно 90 в минуту (1,5 в секунду) и не растёт, в Турбо
+  // вдвое больше. Берём отрезки по 10 с игрового времени, где у игрока не менялись ластхиты,
+  // денаи, убийства, помощи и смерти, и смотрим, сколько золота он заработал. Руны, башни и
+  // прочее только прибавляют, поэтому самые медленные отрезки близки к пассивному золоту.
+  // Смотрим всех игроков своей команды (зритель — всех): у кого-то отрезок без добиваний найдётся.
+  var TURBO_GPS = 2.1;               // порог, золота в секунду (обычная игра 1,5, Турбо 3)
+  var PG = newPG();
+  function newPG() { return { w: {}, rates: [], est: null, done: false, at: -99 }; }
+  function passiveSample(clock) {
+    if (PG.done || clock === null || M.state !== ST_IN_PROGRESS || clock < 1) return;
+    if (clock > 600) { PG.done = true; return; }
+    var now = wall();
+    if (now - PG.at < 0.5) return;
+    PG.at = now;
+    var ids = safe(function () { return Game.GetAllPlayerIDs(); }, []) || [];
+    ids.forEach(function (pid) {
+      var info = safe(function () { return Game.GetPlayerInfo(pid); }, null);
+      var team = info ? info.player_team_id : safe(function () { return Players.GetTeam(pid); }, 0);
+      if (team !== 2 && team !== 3) return;
+      if ((M.team === 2 || M.team === 3) && team !== M.team) return;   // данные врагов могут приходить с задержкой
+      var cs = info ? info.player_connection_state : 2;
+      if (cs === 3 || cs === 4) return;                                 // отключился или покинул игру
+      passiveOne(pid, clock);
+    });
+    if (PG.rates.length >= 8 && clock >= 180) PG.done = true;
+  }
+  function passiveOne(pid, clock) {
+    var g = safe(function () { return Players.GetTotalEarnedGold(pid); }, null);
+    if (typeof g !== "number" || !isFinite(g)) return;
+    var sig = [safe(function () { return Players.GetLastHits(pid); }, 0), safe(function () { return Players.GetDenies(pid); }, 0),
+      safe(function () { return Players.GetKills(pid); }, 0), safe(function () { return Players.GetAssists(pid); }, 0),
+      safe(function () { return Players.GetDeaths(pid); }, 0)].join("|");
+    var w = PG.w[pid];
+    if (!w || sig !== w.sig || g < w.g0 || clock < w.t0) { PG.w[pid] = { t0: clock, g0: g, sig: sig }; return; }
+    var dt = clock - w.t0;
+    if (dt < 10) return;
+    var r = (g - w.g0) / dt;
+    w.t0 = clock;
+    w.g0 = g;
+    if (dt > 20 || r < 0.5 || r > 20) return;   // пропуск в замерах или странное значение
+    PG.rates.push(Math.round(r * 100) / 100);
+    // самый медленный отрезок; когда отрезков много, второй по медленности (один странный не решает)
+    var sorted = PG.rates.slice().sort(function (x, y) { return x - y; });
+    PG.est = sorted[sorted.length >= 5 ? 1 : 0];
+  }
+  function passiveVerdict() { return PG.rates.length >= 3 ? (PG.est >= TURBO_GPS ? "turbo" : "normal") : null; }
+  function passiveText() {
+    if (!PG.rates.length) return M.clock !== null && M.clock >= 1 ? "измеряю" : "начну с 0:00";
+    var v = passiveVerdict();
+    return Math.round(PG.est * 60) + " в минуту, замеров " + PG.rates.length + (v ? (v === "turbo" ? " → Турбо" : " → обычный") : "");
+  }
+
+  // Турбо: выбор в меню > класс Турбо > пассивное золото > другой класс режима > длина подготовки
+  // (в Турбо часы стартуют с -1:00, в обычной игре с -1:30; годится, только если мод видел выбор героев).
   function turboInfo() {
     if (M.modeOverride === "turbo") return { on: true, src: "вручную" };
     if (M.modeOverride === "normal") return { on: false, src: "вручную" };
-    if (M.mode) return { on: M.mode.id === "TURBO", src: "класс HUD" };
+    if (M.mode && M.mode.id === "TURBO") return { on: true, src: "класс HUD" };
+    var pv = passiveVerdict();
+    if (pv === "turbo") return { on: true, src: "пассивное золото ×2" + (M.mode ? " (класс HUD: " + M.mode.name + ")" : "") };
+    if (M.mode) return { on: false, src: "класс HUD: " + M.mode.name };
+    if (pv === "normal") return { on: false, src: "пассивное золото" };
     if (M.sawPick && M.preFirst !== null) {
       if (M.preFirst > -64 && M.preFirst < -50) return { on: true, src: "подготовка 1:00" };
       if (M.preFirst <= -80) return { on: false, src: "подготовка 1:30" };
     }
-    return { on: false, src: "не удалось" };
+    return { on: false, src: "пока не ясно, считаю обычным (золото проверю после 0:00)" };
   }
   function isTurbo() { return turboInfo().on; }
 
@@ -498,10 +732,10 @@ var DH = (function () {
   function modeText() {
     if (safe(function () { return Game.IsInToolsMode(); }, false)) return "Workshop Tools";
     if (M.mapKind === "demo") return "Демо героя";
+    if (isTurbo()) return "Турбо" + (M.spectator ? " (зритель)" : "");
     if (M.mode) return M.mode.name + (M.spectator ? " (зритель)" : "");
     if (M.spectator) return "Зритель или повтор";
     if (M.mapKind === "custom") return "Кастомная карта";
-    if (isTurbo()) return "Турбо";
     if (M.players > 0 && M.bots > 0) return "Матч с ботами (" + M.bots + ")";
     return "Обычный матч";
   }
@@ -544,6 +778,7 @@ var DH = (function () {
     M.spectator = spect;
     M.paused = safe(function () { return Game.IsGamePaused(); }, false);
     if (clock !== null) M.lastClock = clock;
+    passiveSample(clock);
 
     var now = wall();
     if (now - M.modeAt > 2) { M.modeAt = now; M.mode = detectMode(); }
@@ -563,12 +798,43 @@ var DH = (function () {
 
     // в консоль: что мод понял о матче (только когда что-то поменялось)
     var unit = hero > 0 ? safe(function () { return Entities.GetUnitName(hero); }, "?") : "нет";
-    var sig = st + "|" + lp + "|" + team + "|" + unit + "|" + (M.mode ? M.mode.id : "") + "|" + (clock === null ? "-" : "+");
+    var ti = turboInfo();
+    var sig = st + "|" + lp + "|" + team + "|" + unit + "|" + (M.mode ? M.mode.id : "") + "|" + ti.on + "|" + (clock === null ? "-" : "+");
     if (sig !== M.sig) {
       M.sig = sig;
       $.Msg("[DotaHelper] матч: " + (STAGES[st] || ("стадия " + st)) + " · игрок " + lp + " · команда " + team +
-        " · герой " + unit + " · режим " + modeText() + " · часы " + (clock === null ? "стоят" : fmt(clock)) + " · карта " + (map || "?"));
+        " · герой " + unit + (hero > 0 ? " (" + heroSrc + ")" : "") + " · режим " + modeText() + " (" + ti.src + ")" +
+        " · часы " + (clock === null ? "стоят" : fmt(clock)) + " · карта " + (map || "?"));
     }
+    // если к 1:30 игры мод не нашёл героя или класс режима, один раз за матч пишет подробный отчёт
+    if (!M.diagDumped && clock !== null && clock >= 90 && !spect && (hero < 0 || !M.mode)) {
+      M.diagDumped = true;
+      dumpDiag(hero < 0 ? "герой не найден" : "класс режима не найден");
+    }
+  }
+
+  // Подробный отчёт в консоль Dota: им можно поделиться, если мод не видит героя или режим.
+  function dumpDiag(why) {
+    var pid = localPlayer();
+    var lines = [
+      "отчёт" + (why ? " (" + why + ")" : "") + " · v" + DH_VERSION + " · " + (HOST === "hud" ? "главный HUD" : "магазин"),
+      "API: Players " + typeof Players + ", Entities " + typeof Entities + ", Game " + typeof Game + ", IsValidEntity " +
+        safe(function () { return typeof Entities.IsValidEntity; }, "нет") + ", GetTotalEarnedGold " +
+        safe(function () { return typeof Players.GetTotalEarnedGold; }, "нет"),
+      "игрок: " + LP_WAYS.map(function (w) { return w[0] + "=" + safe(w[1], "—"); }).join(", "),
+      "герой: " + HERO_WAYS.map(function (w) {
+        var e = safe(function () { return w[1](pid); }, "—");
+        return w[0] + "=" + e + (isEnt(e) ? " " + unitName(e) : "");
+      }).join(", "),
+      "выбран: " + safe(function () { return Players.GetPlayerSelectedHero(pid); }, "?") + " · id " +
+        safe(function () { return Players.GetSelectedHeroID(pid); }, "?") + " · героев на карте " +
+        (safe(function () { return Entities.GetAllHeroEntities(); }, []) || []).length,
+      "режим: " + modeText() + " (" + turboInfo().src + ") · классы: " + (M.mode ? M.mode.all + " на " + M.mode.where : "нет") +
+        " · золото: " + passiveText(),
+      "панели: " + modePanels().slice(0, 12).map(panelName).join(" < "),
+      "настройки: " + storeText() + " · код: " + codeText()
+    ];
+    lines.forEach(function (l, i) { $.Msg("[DotaHelper] " + (i ? "· " : "") + l); });
   }
 
   function resetMatch(reason) {
@@ -590,6 +856,8 @@ var DH = (function () {
     M.hero = -1;
     M.modeOverride = "auto";
     M.preFirst = null;
+    M.diagDumped = false;
+    PG = newPG();
     if (reason !== "новое лобби") M.sawPick = false;
     boundsTries = 0;
     boundsAt = -999;
@@ -2447,6 +2715,11 @@ var DH = (function () {
     menu.open = false;
     menu.live = [];
     flushSave(true);
+    // один раз за запуск Dota: изменения из меню переживут перезапуск только через код в Minify
+    if (store.writes && !shared.codeHinted && !codeSynced()) {
+      shared.codeHinted = true;
+      note("codehint", "Настройки сохранены до перезапуска Dota", "Чтобы навсегда: Меню → Конфиг → «Скопировать код» и вставь его в Minify", acc(), 7);
+    }
     closePop();
     if (drag && drag.kind !== "el") drag = null;
     if (menu.win && menu.win.IsValid()) menu.win.style.visibility = "collapse";
@@ -2834,12 +3107,17 @@ var DH = (function () {
     var s2 = group(b, "Состояние мода");
     kv(s2, "Работает из", function () { return HOST === "hud" ? "главного HUD" : "магазина"; });
     kv(s2, "Настройки", storeText);
-    kv(s2, "Номер игрока", function () { return M.lp >= 0 ? String(M.lp) : "не найден"; });
+    kv(s2, "Номер игрока", function () { return M.lp >= 0 ? M.lp + " · " + lpSrc : "не найден"; });
+    kv(s2, "Герой найден через", function () { return myHero() > 0 ? heroSrc : "не найден"; });
+    kv(s2, "Режим узнали по", function () { return turboInfo().src; });
+    kv(s2, "Класс режима", function () { return M.mode ? M.mode.all + " · " + M.mode.where : "не найден"; });
+    kv(s2, "Пассивное золото", passiveText);
     kv(s2, "Ошибки", function () { return DIAG.count ? DIAG.count + ", последняя " + fmtAgo(wall() - DIAG.lastAt) + " назад" : "нет"; });
     liveText(s2, function () { return DIAG.last; });
     kv(s2, "Сбросов состояния", function () { return M.resets + (M.lastReset ? " (" + M.lastReset + ")" : ""); });
-    bt(s2, [["Сбросить состояние матча", function () { resetMatch("вручную"); }, "danger"]]);
-    para(s2, "Если мод не видит матч или героя: открой консоль Dota и пришли строки, которые начинаются с [DotaHelper]. Мод пишет туда, что понял о матче.");
+    bt(s2, [["Отчёт в консоль", function () { dumpDiag("вручную"); note("diag", "Отчёт записан в консоль", "Открой консоль Dota: строки начинаются с [DotaHelper]", acc(), 5); }, "ghost", "DotaHelperDiag"],
+      ["Сбросить состояние матча", function () { resetMatch("вручную"); }, "danger"]]);
+    para(s2, "Если мод не видит героя или режим: сделай скриншот этого блока или нажми «Отчёт в консоль», открой консоль Dota и пришли строки, которые начинаются с [DotaHelper].");
   }
 
   function tabTimers(a, b) {
@@ -2887,7 +3165,7 @@ var DH = (function () {
     sw(t, "Звук", "timers.tormentor.sound", "Звук перед появлением Торментора");
     bt(t, [["Торментор убит", function () { tormentorKilled(M.clock); }, "ghost"]]);
     var m = group(b, "Режим матча");
-    para(m, "В Турбо Рошан и Торментор возвращаются вдвое быстрее, а Торментор появляется в 7:30. Мод определяет режим сам; если ошибся, выбери вручную (до конца матча).");
+    para(m, "В Турбо Рошан и Торментор возвращаются вдвое быстрее, а Торментор появляется в 7:30. Мод определяет режим сам: по классу HUD, а если его нет, по пассивному золоту (в Турбо его вдвое больше, видно к 1:00). Если ошибся, выбери вручную (до конца матча).");
     kv(m, "Сейчас", function () { return isTurbo() ? "Турбо" : "обычный"; });
     kv(m, "Как узнали", function () { return turboInfo().src; });
     var r = row(m, "Режим", "Авто: как определил мод. Выбор сбрасывается в следующем матче");
@@ -3106,6 +3384,32 @@ var DH = (function () {
     }
   }
 
+  // поле с кодом настроек: его можно выделить и скопировать (Ctrl+A, Ctrl+C)
+  function codeEntry(g) {
+    var te = mk("TextEntry", g, "DotaHelperCode", { width: "100%", height: "34px", fontSize: "12px", color: T.text,
+      backgroundColor: T.card2, border: "1px solid " + T.line2, borderRadius: "6px", padding: "8px 8px 0px 8px", marginTop: "6px" });
+    te.hittest = true;
+    safe(function () { te.SetMaxChars(8000); });
+    var f = function () { var c = currentCode(); if (te.text !== c) te.text = c; };
+    f();
+    menu.live.push(f);
+    return te;
+  }
+  // Буфер обмена: в Panorama Dota есть событие CopyStringToClipboard, но сработает ли оно из HUD,
+  // не проверено. Поэтому код ещё и выделяется в поле (останется нажать Ctrl+C) и пишется в консоль.
+  function copyCode(te) {
+    var c = currentCode();
+    if (te && te.IsValid()) {
+      te.text = c;
+      safe(function () { te.SetFocus(); });
+      safe(function () { te.SelectAll(); });
+    }
+    safe(function () { $.DispatchEvent("CopyStringToClipboard", c); });
+    shared.codeHinted = true;
+    $.Msg("[DotaHelper] код настроек: " + c);
+    note("code", "Код настроек скопирован", "Если не вставляется, он выделен в поле: нажми Ctrl+C. Дальше Minify → Настройки → «Код настроек»", acc(), 7);
+  }
+
   function tabConfig(a, b) {
     var g = group(a, "Как открыть меню");
     cb(g, "Клавиша", "menuKey", KEYS, "Клавиша, которая открывает и закрывает это меню", 140);
@@ -3117,10 +3421,16 @@ var DH = (function () {
     });
     para(g, "Если клавиша не срабатывает, выбери другую или открывай меню кнопкой «Меню» на экране (включается в «Интерфейс») и через Ctrl+Alt. Ещё можно один раз ввести в консоли Dota команду ниже: привязка сохранится.");
     kv(g, "Команда", function () { return "bind \"" + S.menuKey + "\" \"" + CMD + "\""; });
-    var st = group(a, "Сохранение настроек");
+    var st = group(a, "Сохранить навсегда");
     kv(st, "Сейчас", storeText);
-    kv(st, "Постоянное хранилище", function () { return pstore() ? "есть" : "нет в этой версии Dota"; });
-    para(st, "Настройки сохраняются сами и переживают новый матч. Если постоянного хранилища нет, они живут до перезапуска Dota, а после перезапуска берутся из Minify.");
+    kv(st, "Код в Minify", codeText);
+    para(st, "Dota не даёт модам записывать файлы, поэтому после перезапуска игры изменения из меню пропадают. Навсегда они сохраняются кодом настроек в Minify:");
+    para(st, "1. Нажми «Скопировать код». Если не скопировалось само, код уже выделен в поле ниже: нажми Ctrl+C.");
+    para(st, "2. Закрой Dota. В Minify открой «Настройки», найди раздел Dota Helper HUD, вставь код в поле «Код настроек» (Ctrl+V) и кликни мимо поля.");
+    para(st, "3. Нажми «Пропатчить». После запуска Dota настройки будут на месте.");
+    var te = codeEntry(st);
+    bt(st, [["Скопировать код", function () { copyCode(te); }, "accent", "DotaHelperCopyCode"]]);
+    para(st, "Код — это только отличия от стандартных настроек. Пока Dota открыта, мод помнит изменения и без кода.");
     var u = group(b, "Обновление");
     kv(u, "Версия", function () { return DH_VERSION; });
     kv(u, "На GitHub", updateText);
@@ -3131,7 +3441,7 @@ var DH = (function () {
     para(i, "Мод только показывает подсказки: ничего не нажимает за тебя (кроме «Принять» в окне поиска, если включено) и не отдаёт приказы. Про врагов знает только то, что ты уже видел.");
     para(i, "Valve официально не поддерживает моды интерфейса. За VPK-моды банов не было, но гарантий нет.");
     var r = group(b, "Сброс");
-    para(r, "Вернуть все настройки к значениям после установки (с учётом настроек Minify).");
+    para(r, "Вернуть все настройки к значениям после установки (с учётом настроек Minify). Если в Minify вставлен код настроек, после перезапуска Dota снова применится он: очисти поле «Код настроек».");
     bt(r, [["Сбросить все настройки", function () { S = loadDefaultsOnly(); changed(); }, "danger", "DotaHelperResetAll", true]]);
   }
 
@@ -3369,7 +3679,11 @@ var DH = (function () {
     _el: function () { return L.el; }, _applyPreset: applyPreset, _rootSize: rootSize, _shared: function () { return shared; },
     _owning: function () { return owning; }, _host: HOST, _turbo: turboInfo, _world: function () { return WB; },
     _roshanWindow: roshanWindow, _store: function () { return store; }, _diag: function () { return DIAG; },
-    _flush: function () { flushSave(true); }, _upd: function () { return UPD; }
+    _flush: function () { flushSave(true); }, _upd: function () { return UPD; },
+    _encodeCode: encodeCode, _decodeCode: decodeCode, _currentCode: function () { return currentCode(); },
+    _code: function () { return code; }, _codeSynced: function () { return codeSynced(); }, _storeText: function () { return storeText(); },
+    _passive: function () { return PG; }, _heroSrc: function () { return heroSrc; }, _lpSrc: function () { return lpSrc; },
+    _myHero: function () { heroCache.tick = -1; return myHero(); }, _dumpDiag: dumpDiag, _modeText: function () { return modeText(); }
   };
 })();
 

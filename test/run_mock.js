@@ -47,6 +47,9 @@ class Panel {
   SetScaling() {}
   GetPositionWithinWindow() { return this.pos; }
   BHasClass(c) { return this.classes.has(c); }
+  SetFocus() { this.focused = true; }
+  SelectAll() { this.selectedAll = true; }
+  SetMaxChars(n) { this.maxChars = n; }
   GetAttributeString(k, d) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : d; }
   SetAttributeString(k, v) { this.attrs[k] = String(v); }
 }
@@ -65,7 +68,7 @@ function dollar(ctxPanel) {
     Localize: (s) => ({ "#npc_dota_hero_axe": "Axe", "#npc_dota_hero_lina": "Lina",
       "#DOTA_Tooltip_ability_item_black_king_bar": "Black King Bar" })[s] || s,
     BImageFileExists: () => true,
-    DispatchEvent: (name) => dispatched.push(name),
+    DispatchEvent: (name, arg) => { dispatched.push(name); if (name === "CopyStringToClipboard") clipboard = arg; },
     RegisterKeyBind: (p, key, fn) => panoramaKeys.push({ p, key, fn }),
     get persistentStorage() { return pstoreOn ? pstore : undefined; },
     get AsyncWebRequest() { return webMode ? webRequest : undefined; },
@@ -100,6 +103,11 @@ const respawnByPid = {};
 let heroListHidesDormant = false;
 // "normal": Players.* знают своего игрока; "infoOnly": знает только Game.GetLocalPlayerInfo()
 let apiMode = "normal";
+// "normal": игра называет героя; "list": только список героев на карте (портрет — крип)
+let heroApi = "normal";
+// заработанное золото: null — функции нет; иначе пассивное золото в секунду
+let passiveRate = null, earnedBonus = 0;
+let clipboard = null;
 const buffs = {};                       // ent -> [{name, dur, end}]
 const ents = {
   5: { unit: "npc_dota_hero_juggernaut", team: 2, x: 2500, y: -6300, alive: true, hp: 900, mp: 300, hpPct: 90, hero: true, vision: 1800, pid: 0 },
@@ -181,7 +189,7 @@ function makeSandbox(ctxPanel) {
       GetMapInfo: () => ({ map_name: "maps/dota.vpk", map_display_name: "dota" }),
       GetAllPlayerIDs: () => [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
       GetLocalPlayerID: () => (apiMode === "normal" ? 0 : -1),
-      GetLocalPlayerInfo: () => ({ player_id: 0, player_team_id: localTeam, player_selected_hero_entity_index: heroEnt, player_is_local: true }),
+      GetLocalPlayerInfo: () => ({ player_id: 0, player_team_id: localTeam, player_selected_hero_entity_index: heroApi === "normal" ? heroEnt : -1, player_is_local: true }),
       WorldToScreenX: w2sX,
       WorldToScreenY: w2sY,
       GetPlayerInfo: (pid) => ({ player_team_id: pid < 5 ? 2 : 3, player_steamid: pid === 0 ? "76561190000000000" : "0" }),
@@ -200,12 +208,16 @@ function makeSandbox(ctxPanel) {
     },
     Players: {
       GetLocalPlayer: () => (apiMode === "normal" ? 0 : -1),
-      GetPlayerHeroEntityIndex: () => (apiMode === "normal" ? heroEnt : -1),
-      GetLocalPlayerPortraitUnit: () => heroEnt,
+      GetPlayerHeroEntityIndex: () => (apiMode === "normal" && heroApi === "normal" ? heroEnt : -1),
+      GetLocalPlayerPortraitUnit: () => (heroApi === "normal" ? heroEnt : 201),
+      GetPlayerSelectedHero: () => "npc_dota_hero_juggernaut",
+      get GetTotalEarnedGold() {
+        return passiveRate === null ? undefined : (pid) => Math.floor(600 + passiveRate * Math.max(0, clock) + (pid === 0 ? earnedBonus : 0));
+      },
       GetTeam: (pid) => (pid === 0 ? (apiMode === "normal" ? localTeam : 0) : pid < 5 ? 2 : 3),
       IsSpectator: () => false,
       GetKills: () => me.kills, GetDeaths: () => me.deaths, GetAssists: () => 0, GetLevel: () => me.level,
-      GetLastHits: () => me.lh, GetDenies: () => 0, GetGoldPerMin: () => 400, GetXPPerMin: () => 500, GetGold: () => 600,
+      GetLastHits: (pid) => (pid === 0 ? me.lh : 0), GetDenies: () => 0, GetGoldPerMin: () => 400, GetXPPerMin: () => 500, GetGold: () => 600,
       GetRespawnSeconds: (pid) => (pid === 0 ? me.respawn : (respawnByPid[pid] || 0)),
       CanPlayerBuyback: () => me.buyback,
     },
@@ -656,6 +668,12 @@ const MOD_DIR = path.join(__dirname, "..", "Dota Helper HUD");
   assert.ok(xmlCfg["panorama/layout/hud/dota_hud_shop.xml"].every(m => !m.if), "магазин всегда");
   const hh = manifest.settings.find(x => x.key === "dh_hud_host");
   assert.ok(hh && hh.type === "checkbox" && hh.default === false, "галочка dh_hud_host выключена по умолчанию");
+  // код настроек: поле в Minify и cfg=<&dh_config> во всех трёх метках
+  const dc = manifest.settings.find(x => x.key === "dh_config");
+  assert.ok(dc && dc.type === "inputbox" && dc.default === "", "поле «Код настроек» в Minify, по умолчанию пустое");
+  const labels = Object.values(xmlCfg).flat().filter(m => m.xml && /DotaHelper(Defaults|AcceptCfg)/.test(m.xml));
+  assert.strictEqual(labels.length, 3);
+  assert.ok(labels.every(m => /;cfg=<&dh_config>' \/>$/.test(m.xml)), "код настроек передаётся во все метки");
 }
 const jsVersion = /DH_VERSION = "([^"]+)"/.exec(fs.readFileSync(path.join(MOD_DIR, "files_uncompiled/panorama/scripts/dota_helper.js"), "utf8"))[1];
 assert.strictEqual(fs.readFileSync(path.join(MOD_DIR, "version.txt"), "utf8").trim(), jsVersion, "version.txt совпадает с DH_VERSION");
@@ -851,7 +869,8 @@ runWall(1);
 assert.ok(DH3._owning() && !DH3shop._owning(), "в итоге работает основной");
 assert.strictEqual(W3.hud.Children().filter(p => p.id === "DotaHelperRoot" && p.valid).length, 1, "один корень мода");
 
-const known = /^\[DotaHelper\] (загружен|сброс состояния|границы миникарты|матч:|работу взял другой экземпляр)/;
+
+const known = /^\[DotaHelper\] (загружен|сброс состояния|границы миникарты|матч:|работу взял другой экземпляр|отчёт|· |код настроек:)/;
 const errors = msgs.filter(m => !known.test(m) && !/тестовая ошибка/.test(m));
 assert.deepStrictEqual(errors, [], "ошибки в HUD-скрипте: " + errors.join("; "));
 
@@ -905,6 +924,193 @@ r = acceptRun("on=True;delay=1", null, savedOff);
 runWall(1.3);
 assert.deepStrictEqual(dispatched, ["DOTAPlayAcceptMatch"], "в Minify поменяли задержку: главнее Minify");
 pstoreOn = false;
+
+// ---------------- код настроек ----------------
+W3.win.DeleteAsync();
+runWall(0.3);
+{
+  const enc = DH3._encodeCode, dec = DH3._decodeCode;
+  const base = { trail: "neon", runelead: "12", lastseen: "True", accept: "True", acceptdelay: "5", key: "DEL", flash: "70" };
+  const X = JSON.parse(JSON.stringify(DH3._settings()));
+  X.ui.accent = "#ff00aa"; X.fx.trail = "comet"; X.ui.pos.timers = [0.1234567, 0.5]; X.hero.lowHp = 45; X.accept.delay = 9;
+  const c1 = enc(X, base);
+  assert.match(c1, /^DH1[A-Za-z0-9_-]+$/, "код из латиницы, цифр, - и _: " + c1);
+  const d1 = dec(c1);
+  assert.strictEqual(d1.s.ui.accent, "#ff00aa");
+  assert.deepStrictEqual(Array.from(d1.s.ui.pos.timers), [0.1235, 0.5], "координаты округлены");
+  assert.strictEqual(d1.b.trail, "neon", "в коде запомнены настройки Minify");
+  assert.strictEqual(dec("  '" + c1 + "' \n").s.hero.lowHp, 45, "пробелы и кавычки вокруг кода не мешают");
+  const bad = c1.substr(0, 10) + (c1.charAt(10) === "A" ? "B" : "A") + c1.substr(11);
+  assert.strictEqual(dec(bad).err, "код обрезан или с опечаткой");
+  assert.strictEqual(dec(c1.substr(0, c1.length - 5)).err, "код обрезан или с опечаткой");
+  assert.strictEqual(dec("hello world").err, "это не код Dota Helper");
+  assert.strictEqual(dec(""), null);
+  const Y = JSON.parse(JSON.stringify(X)); Y.fx.trail = "ёж";
+  assert.strictEqual(dec(enc(Y, {})).s.fx.trail, "ёж", "не-латиница переживает кодирование");
+  const c0 = enc(JSON.parse(JSON.stringify(X)), base);
+  assert.strictEqual(c0, c1, "один и тот же код для одних и тех же настроек");
+
+  // перезапуск Dota: ничего не запомнено, в Minify вставлен код
+  pstoreOn = false;
+  for (const k of Object.keys(sharedUI)) delete sharedUI[k];
+  const W4 = makeHud();
+  W4.defaults.text = DEFAULTS_TEXT + ";cfg=" + c1;
+  const DH4 = startInstance(W4.hud);
+  runWall(0.5);
+  const S4 = DH4._settings();
+  assert.strictEqual(S4.ui.accent, "#ff00aa", "цвет из кода");
+  assert.strictEqual(S4.fx.trail, "comet", "трейл из кода: в Minify он с тех пор не менялся");
+  assert.strictEqual(S4.hero.lowHp, 45);
+  assert.deepStrictEqual(Array.from(S4.ui.pos.timers), [0.1235, 0.5]);
+  assert.strictEqual(S4.runeLead, 12, "остальное из Minify");
+  assert.strictEqual(DH4._store().from, "код из Minify");
+  assert.ok(DH4._code().ok && DH4._code().n >= 5, "код применён: " + JSON.stringify(DH4._code()));
+  assert.ok(DH4._codeSynced(), "сразу после запуска код совпадает с меню");
+
+  // в меню: поле с кодом и кнопка «Скопировать код»
+  DH4._toggleMenu();
+  W4.hud.FindChildTraverse("DotaHelperTab_config").events.onactivate();
+  const te = W4.hud.FindChildTraverse("DotaHelperCode");
+  assert.ok(te && te.type === "TextEntry", "поле с кодом есть");
+  assert.strictEqual(te.text, DH4._currentCode(), "в поле текущий код");
+  W4.hud.FindChildTraverse("DotaHelperCopyCode").events.onactivate();
+  assert.strictEqual(clipboard, DH4._currentCode(), "код отправлен в буфер обмена");
+  assert.ok(te.selectedAll && te.focused, "и выделен в поле");
+  assert.ok(msgs.some(m => m === "[DotaHelper] код настроек: " + DH4._currentCode()), "и записан в консоль");
+  DH4._toggleMenu();
+
+  // поменяли настройки в меню: код в Minify устарел, при закрытии меню подсказка
+  delete sharedUI.DotaHelper.codeHinted;
+  DH4._toggleMenu();
+  DH4._applyPreset("all");
+  DH4._flush();
+  assert.ok(!DH4._codeSynced(), "после изменений код в Minify устарел");
+  assert.match(DH4._storeText(), /перенеси код в Minify/);
+  DH4._toggleMenu();
+  runWall(0.2);
+  assert.ok(DH4._cards().some(c => c.key === "codehint"), "подсказка перенести код");
+  const c2 = DH4._currentCode();
+  assert.notStrictEqual(c2, c1);
+
+  // новый матч в той же Dota: запомненное в сессии главнее того же кода
+  const savedTrail = DH4._settings().fx.trail;
+  W4.win.DeleteAsync(); runWall(0.3);
+  const W5 = makeHud();
+  W5.defaults.text = DEFAULTS_TEXT + ";cfg=" + c1;
+  const DH5 = startInstance(W5.hud);
+  runWall(0.5);
+  assert.strictEqual(DH5._settings().fx.trail, savedTrail, "в той же сессии: изменения из меню");
+  assert.strictEqual(DH5._store().from, "память Dota");
+
+  // перезапуск Dota с новым кодом: всё как в меню; в Minify потом поменяли трейл — главнее Minify
+  W5.win.DeleteAsync(); runWall(0.3);
+  for (const k of Object.keys(sharedUI)) delete sharedUI[k];
+  const W6 = makeHud();
+  W6.defaults.text = DEFAULTS_TEXT.replace("trail=neon", "trail=snow") + ";cfg=" + c2;
+  const DH6 = startInstance(W6.hud);
+  runWall(0.5);
+  assert.strictEqual(DH6._settings().fx.trail, "snow", "трейл поменяли в Minify после копирования кода");
+  assert.strictEqual(DH6._settings().ui.accent, "#ff00aa", "остальное из кода");
+  assert.strictEqual(DH6._settings().timers.lotus.on, true, "пресет «всё» из кода");
+
+  // испорченный код: стандартные настройки + Minify, в меню видно, что не так
+  W6.win.DeleteAsync(); runWall(0.3);
+  for (const k of Object.keys(sharedUI)) delete sharedUI[k];
+  const W7 = makeHud();
+  W7.defaults.text = DEFAULTS_TEXT + ";cfg=" + bad;
+  const DH7 = startInstance(W7.hud);
+  runWall(0.5);
+  assert.strictEqual(DH7._settings().ui.accent, "#5b8cff", "плохой код не применён");
+  assert.strictEqual(DH7._code().err, "код обрезан или с опечаткой");
+  assert.match(DH7._storeText(), /код не подошёл/);
+  W7.win.DeleteAsync(); runWall(0.3);
+
+  // авто-принятие тоже читает код: выключено в коде, в Minify включено и не менялось
+  const Z = JSON.parse(JSON.stringify(X)); Z.accept = { on: false, delay: 9 };
+  const cz = enc(Z, base);
+  let ra = acceptRun("on=True;delay=5;cfg=" + cz, null);
+  assert.strictEqual(ra.A._state().cfg.on, false, "авто-принятие выключено кодом");
+  assert.strictEqual(ra.A._state().cfg.from, "код настроек");
+  Z.accept.on = true;
+  ra = acceptRun("on=True;delay=5;cfg=" + enc(Z, base), null);
+  assert.strictEqual(ra.A._state().cfg.delay, 9, "задержка из кода");
+  ra = acceptRun("on=True;delay=1;cfg=" + enc(Z, base), null);
+  assert.strictEqual(ra.A._state().cfg.delay, 1, "задержку поменяли в Minify после кода: главнее Minify");
+  ra = acceptRun("on=True;delay=5;cfg=DH1oops", null);
+  assert.strictEqual(ra.A._state().cfg.delay, 5, "плохой код не ломает авто-принятие");
+  if (lastPopup) { lastPopup.DeleteAsync(); lastPopup = null; }
+  dispatched.length = 0;
+}
+
+// ---------------- режим и герой ----------------
+{
+  for (const k of Object.keys(sharedUI)) delete sharedUI[k];
+  const W8 = makeHud();
+  const DH8 = startInstance(W8.hud);
+  runWall(0.5);
+  // класс Турбо на окне выше HUD, класс All Pick на ребёнке HUD: Турбо главнее
+  W8.win.classes.add("DOTA_GAMEMODE_TURBO");
+  W8.elements.classes.add("DOTA_GAMEMODE_ALL_DRAFT");
+  runWall(2.5);
+  assert.strictEqual(DH8._match().mode.id, "TURBO", "Турбо найден: " + JSON.stringify(DH8._match().mode));
+  assert.strictEqual(DH8._match().mode.where, "DotaHud");
+  assert.ok(DH8._turbo().on && DH8._turbo().src === "класс HUD");
+  W8.win.classes.delete("DOTA_GAMEMODE_TURBO");
+  runWall(2.5);
+  assert.strictEqual(DH8._match().mode.id, "ALL_DRAFT", "класс на ребёнке HUD тоже находится");
+  assert.ok(!DH8._turbo().on);
+
+  // класс говорит All Pick, а пассивного золота вдвое больше: Турбо
+  passiveRate = 3;
+  gameState = 10; clock = 0.5;
+  runWall(0.2);
+  run(50);
+  assert.ok(DH8._passive().rates.length >= 3, "замеры золота: " + JSON.stringify(DH8._passive()));
+  assert.ok(DH8._turbo().on, "Турбо по золоту: " + DH8._turbo().src);
+  assert.match(DH8._turbo().src, /пассивное золото ×2 \(класс HUD: All Pick\)/);
+  assert.strictEqual(DH8._modeText(), "Турбо");
+
+  // класса нет, золото обычное (1,5 в секунду), а в одном отрезке игрок подобрал руну
+  W8.elements.classes.delete("DOTA_GAMEMODE_ALL_DRAFT");
+  passiveRate = 1.5;
+  clock = 0.5;                                   // часы назад: новый матч
+  runWall(2.5);
+  run(25);
+  earnedBonus = 300;                             // руна богатства
+  run(55);
+  assert.ok(DH8._match().mode === null, "классов режима нет");
+  assert.ok(!DH8._turbo().on && DH8._turbo().src === "пассивное золото", "обычная игра по золоту: " + DH8._turbo().src);
+  assert.ok(Math.abs(DH8._passive().est - 1.5) < 0.15, "оценка близка к пассивному золоту: " + DH8._passive().est);
+
+  // класса нет, золото Турбо, ластхиты не мешают
+  passiveRate = 3; earnedBonus = 0;
+  clock = 0.5;
+  runWall(2.5);
+  run(70, () => { if (Math.abs(clock % 7) < 0.05) { me.lh++; earnedBonus += 40; } });
+  assert.ok(DH8._turbo().on && DH8._turbo().src === "пассивное золото ×2", "Турбо по золоту: " + DH8._turbo().src);
+  passiveRate = null; earnedBonus = 0;
+
+  // герой: игра его не называет, портрет показывает крипа — находим в списке героев
+  heroApi = "list";
+  assert.strictEqual(DH8._myHero(), heroEnt, "герой из списка героев");
+  assert.strictEqual(DH8._heroSrc(), "список героев");
+  // и даже без Entities.IsValidEntity
+  const isValid = Entities.IsValidEntity;
+  Entities.IsValidEntity = undefined;
+  assert.strictEqual(DH8._myHero(), heroEnt, "герой найден без IsValidEntity");
+  Entities.IsValidEntity = isValid;
+  heroApi = "normal";
+  assert.strictEqual(DH8._myHero(), heroEnt);
+  assert.strictEqual(DH8._heroSrc(), "Players.GetPlayerHeroEntityIndex");
+
+  // отчёт в консоль
+  const before = msgs.length;
+  DH8._dumpDiag("тест");
+  const rep = msgs.slice(before);
+  assert.ok(/^\[DotaHelper\] отчёт \(тест\) · v/.test(rep[0]) && rep.some(m => /^\[DotaHelper\] · герой: Players\.GetPlayerHeroEntityIndex=5 npc_dota_hero_juggernaut/.test(m)),
+    "отчёт: " + rep.join(" | "));
+  W8.win.DeleteAsync(); runWall(0.3);
+}
 
 const errors2 = msgs.filter(m => !known.test(m) && !/тестовая ошибка/.test(m) && !/авто-принятие|матч принят/.test(m));
 assert.deepStrictEqual(errors2, [], "ошибки: " + errors2.join("; "));

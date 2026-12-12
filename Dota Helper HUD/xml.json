@@ -9,7 +9,7 @@
       "if": "dh_hud_host",
       "action": "add_child",
       "selector": "Panel#HUDElements",
-      "xml": "<Label id='DotaHelperDefaults' style='visibility: collapse;' text='trail=<&dh_trail>;runelead=<&dh_rune_lead>;lastseen=<&dh_last_seen>;accept=<&dh_auto_accept>;acceptdelay=<&dh_auto_accept_delay>;key=<&dh_menu_key>;flash=<&dh_flash>' />"
+      "xml": "<Label id='DotaHelperDefaults' style='visibility: collapse;' text='trail=<&dh_trail>;runelead=<&dh_rune_lead>;lastseen=<&dh_last_seen>;accept=<&dh_auto_accept>;acceptdelay=<&dh_auto_accept_delay>;key=<&dh_menu_key>;flash=<&dh_flash>;cfg=<&dh_config>' />"
     }
   ],
   "panorama/layout/hud/dota_hud_shop.xml": [
@@ -20,7 +20,7 @@
     {
       "action": "insert_before",
       "selector": "DOTAHUDItemBuild#ItemBuild",
-      "xml": "<Label id='DotaHelperDefaults' style='visibility: collapse;' text='trail=<&dh_trail>;runelead=<&dh_rune_lead>;lastseen=<&dh_last_seen>;accept=<&dh_auto_accept>;acceptdelay=<&dh_auto_accept_delay>;key=<&dh_menu_key>;flash=<&dh_flash>' />"
+      "xml": "<Label id='DotaHelperDefaults' style='visibility: collapse;' text='trail=<&dh_trail>;runelead=<&dh_rune_lead>;lastseen=<&dh_last_seen>;accept=<&dh_auto_accept>;acceptdelay=<&dh_auto_accept_delay>;key=<&dh_menu_key>;flash=<&dh_flash>;cfg=<&dh_config>' />"
     }
   ],
   "panorama/layout/popups/popup_accept_match.xml": [
@@ -31,7 +31,7 @@
     {
       "action": "add_child",
       "selector": "PopupAcceptMatch",
-      "xml": "<Label id='DotaHelperAcceptCfg' style='visibility: collapse;' text='on=<&dh_auto_accept>;delay=<&dh_auto_accept_delay>' />"
+      "xml": "<Label id='DotaHelperAcceptCfg' style='visibility: collapse;' text='on=<&dh_auto_accept>;delay=<&dh_auto_accept_delay>;cfg=<&dh_config>' />"
     }
   ]
 }

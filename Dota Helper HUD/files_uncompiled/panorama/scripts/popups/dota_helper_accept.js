@@ -4,10 +4,10 @@
 // он отправляет то же событие, что и кнопка «Принять» (DOTAPlayAcceptMatch). В окне видны
 // обратный отсчёт и кнопка «Отмена».
 //
-// Настройки: Minify кладёт в окно скрытую метку DotaHelperAcceptCfg с текстом "on=True;delay=3".
-// Если авто-принятие меняли в меню мода, берётся сохранённое значение (постоянное хранилище
-// Panorama или общий объект Dota). Исключение: если после этого поменяли настройки в Minify,
-// главнее Minify.
+// Настройки: Minify кладёт в окно скрытую метку DotaHelperAcceptCfg с текстом
+// "on=True;delay=3;cfg=<код настроек>". Порядок: Minify → код настроек из меню мода → то, что
+// мод запомнил, пока Dota открыта. Исключение: если настройку авто-принятия поменяли в Minify
+// уже после того, как скопировали код или поменяли меню, главнее Minify.
 
 var DotaHelperAccept = (function () {
   var ctx = $.GetContextPanel();
@@ -24,6 +24,40 @@ var DotaHelperAccept = (function () {
   function truthy(v) { v = String(v).trim().toLowerCase(); return !(v === "" || v === "false" || v === "0" || v === "no" || v === "off" || v === "none"); }
 
   var STORE_KEY = "dota_helper_settings_v3";
+  var CODE_TAG = "DH1";
+  var B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  var MKEYS = ["trail", "runelead", "lastseen", "accept", "acceptdelay", "key", "flash"];
+
+  // код настроек — тот же формат, что в dota_helper.js (decodeCode)
+  function b64dec(s) {
+    var out = "", buf = 0, bits = 0;
+    for (var i = 0; i < s.length; i++) {
+      var v = B64.indexOf(s.charAt(i));
+      if (v < 0) return null;
+      buf = (buf << 6) | v;
+      bits += 6;
+      if (bits >= 8) { bits -= 8; out += String.fromCharCode((buf >> bits) & 255); buf &= (1 << bits) - 1; }
+    }
+    return out;
+  }
+  function sum4(s) {
+    var h = 7;
+    for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 16777213;
+    return B64.charAt((h >> 18) & 63) + B64.charAt((h >> 12) & 63) + B64.charAt((h >> 6) & 63) + B64.charAt(h & 63);
+  }
+  function decodeCode(raw) {
+    var c = String(raw || "").replace(/[^A-Za-z0-9_\-]/g, "");
+    if (c.substr(0, CODE_TAG.length) !== CODE_TAG || c.length < CODE_TAG.length + 6) return null;
+    var body = c.substring(CODE_TAG.length, c.length - 4);
+    if (sum4(body) !== c.substr(c.length - 4)) return null;
+    try {
+      var o = JSON.parse(b64dec(body));
+      if (!o || !o.s || typeof o.s !== "object") return null;
+      var b = {};
+      if (Array.isArray(o.b)) MKEYS.forEach(function (k, i) { b[k] = o.b[i] === undefined ? "" : String(o.b[i]); });
+      return { s: o.s, b: b };
+    } catch (e) { return null; }
+  }
 
   function readSaved() {
     try {
@@ -53,7 +87,19 @@ var DotaHelperAccept = (function () {
         cfg.from = "Minify";
       }
     } catch (e) { /* метки нет: стандартные значения */ }
+    var raw = given(kv.cfg) ? String(kv.cfg).trim() : "";
+    var code = raw ? decodeCode(raw) : null;
+    if (code && code.s.accept && typeof code.s.accept === "object") {
+      // в Minify поменяли после копирования кода — главнее Minify
+      var a = code.s.accept, b = code.b;
+      if (a.on !== undefined && !(given(kv.on) && b.accept && kv.on !== b.accept)) { cfg.on = !!a.on; cfg.from = "код настроек"; }
+      if (a.delay !== undefined && !(given(kv.delay) && b.acceptdelay && kv.delay !== b.acceptdelay)) {
+        cfg.delay = Number(a.delay) || 0;
+        cfg.from = "код настроек";
+      }
+    }
     var rec = readSaved();
+    if (rec && rec.cfg !== undefined && rec.cfg !== raw) rec = null;   // код в Minify с тех пор сменили
     if (rec && rec.s && rec.s.accept) {
       var base = rec.base !== undefined ? parseKV(rec.base) : null;
       var minifyChanged = !!base && ((given(kv.on) && kv.on !== base.accept) || (given(kv.delay) && kv.delay !== base.acceptdelay));
