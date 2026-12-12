@@ -1,5 +1,5 @@
 "use strict";
-// Dota Helper HUD v3.3.4: меню в стиле чит-меню, таймеры, оповещения, окна, которые можно
+// Dota Helper HUD v3.3.5: меню в стиле чит-меню, таймеры, оповещения, окна, которые можно
 // перетаскивать мышью, полоски над героями (ТП, Eul, BKB), трейлы курсора, последнее место
 // врагов на миникарте.
 //
@@ -9,7 +9,7 @@
 // последним, и считает секунды. Дополнительно он сверяет координаты с радиусом обзора
 // союзников и не записывает точку, которую союзники видеть не могли.
 
-var DH_VERSION = "3.3.4";
+var DH_VERSION = "3.3.5";
 // Номер последней версии на GitHub. Из игры мод только сверяет номер: менять файлы на диске
 // Panorama не умеет. Сам мод обновляет файл «Обновить мод.bat» в папке мода.
 var DH_UPDATE_URL = "https://raw.githubusercontent.com/Astaral-graf/dota2/main/Dota%20Helper%20HUD/version.txt";
@@ -513,15 +513,18 @@ var DH = (function () {
     if (name) { try { Game.EmitSound(name); } catch (e) { logErr("sound", e); } }
   }
 
-  // Свой игрок и герой. Игра заполняет эти данные в разное время и в разных режимах по-разному
-  // (демо героя, обычный матч, Турбо), поэтому способов несколько: берём первый, что сработал,
-  // и запоминаем какой (видно в «Главная → Состояние мода» и в отчёте в консоли).
+  // Свой игрок и герой.
+  // В обычном матче (не кастомке) Valve в своих HUD-скриптах берёт игрока и героя только через
+  // Players.*: GetLocalPlayer, GetSelectedHeroID, GetPlayerSelectedHero. Game.GetAllPlayerIDs,
+  // Game.GetPlayerInfo и Game.GetLocalPlayerInfo встречаются только в скриптах кастомок и в
+  // обычном матче могут быть пустыми. Поэтому способов несколько: берём первый, что сработал,
+  // и запоминаем какой (видно в «Главная → Состояние мода» и в «Проверке API»).
   var LP_WAYS = [
-    ["Players.GetLocalPlayer", function () { return Players.GetLocalPlayer(); }],
-    ["Game.GetLocalPlayerID", function () { return Game.GetLocalPlayerID(); }],
-    ["GetLocalPlayerInfo", function () { var i = Game.GetLocalPlayerInfo(); return i ? i.player_id : -1; }],
+    ["GetLocalPlayer", function () { return Players.GetLocalPlayer(); }],
+    ["GetLocalPlayerID", function () { return Game.GetLocalPlayerID(); }],
+    ["LocalPlayerInfo", function () { var i = Game.GetLocalPlayerInfo(); return i ? i.player_id : -1; }],
     ["player_is_local", function () {
-      var ids = Game.GetAllPlayerIDs() || [];
+      var ids = playerIds();
       for (var i = 0; i < ids.length; i++) { var inf = Game.GetPlayerInfo(ids[i]); if (inf && inf.player_is_local) return ids[i]; }
       return -1;
     }]
@@ -536,41 +539,72 @@ var DH = (function () {
     return -1;
   }
 
-  // Entities.IsValidEntity может не быть или не ответить: тогда годится юнит, у которого есть имя
+  // все игроки: Game.GetAllPlayerIDs, а если он пуст (обычный матч), перебор Players.IsValidPlayerID
+  function playerIds() {
+    var ids = safe(function () { return Game.GetAllPlayerIDs(); }, null);
+    if (ids && ids.length) return ids;
+    var out = [], max = safe(function () { return Players.GetMaxPlayers(); }, 0) || 24;
+    for (var i = 0; i < Math.min(max, 64); i++) {
+      if (safe(function () { return Players.IsValidPlayerID(i); }, false)) out.push(i);
+    }
+    return out;
+  }
+  function teamOf(pid) {
+    var info = safe(function () { return Game.GetPlayerInfo(pid); }, null);
+    var t = info && info.player_team_id;
+    if (t !== 2 && t !== 3) t = safe(function () { return Players.GetTeam(pid); }, 0);
+    return t;
+  }
+
+  // Сущность есть, если Entities.IsValidEntity так говорит или если игра отдаёт её имя:
+  // в обычном матче IsValidEntity может молчать или отвечать «нет» на живого героя.
   function isEnt(e) {
     if (typeof e !== "number" || !(e > 0)) return false;
     var v = safe(function () { return Entities.IsValidEntity(e); }, null);
-    if (typeof v === "boolean") return v;
-    if (typeof v === "number") return v !== 0;
+    if (v === true || v === 1) return true;
+    return unitName(e) !== "";
+  }
+  function unitName(e) {
     var n = safe(function () { return Entities.GetUnitName(e); }, "");
-    return typeof n === "string" && n !== "";
+    return typeof n === "string" ? n : "";
   }
-  function unitName(e) { return safe(function () { return Entities.GetUnitName(e); }, "") || ""; }
-  function realHeroOf(e, pid) {
-    return isEnt(e) && !!safe(function () { return Entities.IsRealHero(e) && !Entities.IsIllusion(e) && Entities.GetPlayerOwnerID(e) === pid; }, false);
+  // какого героя выбрал игрок, по имени («npc_dota_hero_axe»): это Players.*, работает и без Entities
+  function pickedHero(pid) {
+    if (!(pid >= 0)) return "";
+    var n = safe(function () { return Players.GetPlayerSelectedHero(pid); }, "");
+    return typeof n === "string" && n.indexOf("npc_dota_hero_") === 0 ? n : "";
   }
-  // среди всех героев на карте: свой настоящий герой (если их несколько, как у Meepo, — тот, что выбран)
-  function heroFromList(pid) {
-    var want = safe(function () { return Players.GetPlayerSelectedHero(pid); }, "") || "";
-    var best = -1, bestName = "";
-    (safe(function () { return Entities.GetAllHeroEntities(); }, []) || []).forEach(function (e) {
-      if (!realHeroOf(e, pid)) return;
-      var n = unitName(e);
-      if (best < 0 || (want && n === want && bestName !== want)) { best = e; bestName = n; }
+  // это мой настоящий герой: не иллюзия, и хозяин — я, либо имя совпало с выбранным и команда моя
+  function mineHero(e, pid, want) {
+    if (!isEnt(e)) return false;
+    if (safe(function () { return Entities.IsIllusion(e); }, false)) return false;
+    if (safe(function () { return Entities.IsRealHero(e); }, null) === false) return false;
+    if (safe(function () { return Entities.GetPlayerOwnerID(e); }, null) === pid) return true;
+    if (want && unitName(e) === want) {
+      var t = safe(function () { return Entities.GetTeamNumber(e); }, 0);
+      return !(M.team === 2 || M.team === 3) || !(t === 2 || t === 3) || t === M.team;
+    }
+    return false;
+  }
+  function firstMine(list, pid, want) {
+    var hit = -1;
+    (list || []).forEach(function (e) {
+      if (hit > 0 || !mineHero(e, pid, want)) return;
+      hit = e;
     });
-    return best;
+    return hit;
   }
-  // [название, функция(pid), нужна проверка «это мой настоящий герой»]
+  // [название, функция(pid, имя выбранного героя), нужна ли проверка «это мой герой»]
   var HERO_WAYS = [
-    ["Players.GetPlayerHeroEntityIndex", function (pid) { return Players.GetPlayerHeroEntityIndex(pid); }, false],
-    ["GetLocalPlayerInfo", function () { var i = Game.GetLocalPlayerInfo(); return i ? i.player_selected_hero_entity_index : -1; }, false],
-    ["GetPlayerInfo", function (pid) { var i = Game.GetPlayerInfo(pid); return i ? i.player_selected_hero_entity_index : -1; }, false],
+    ["HeroEntityIndex", function (pid) { return Players.GetPlayerHeroEntityIndex(pid); }, false],
+    ["LocalPlayerInfo", function () { var i = Game.GetLocalPlayerInfo(); return i ? i.player_selected_hero_entity_index : -1; }, false],
     ["портрет", function () { return Players.GetLocalPlayerPortraitUnit(); }, true],
-    ["список героев", heroFromList, false],
+    ["список героев", function (pid, want) { return firstMine(Entities.GetAllHeroEntities(), pid, want); }, false],
+    ["по имени героя", function (pid, want) { return want ? firstMine(Entities.GetAllEntitiesByClassname(want), pid, want) : -1; }, false],
     ["выделение", function (pid) { var l = Players.GetSelectedEntities(pid); return l && l.length ? l[0] : -1; }, true],
-    ["Players.GetQueryUnit", function (pid) { return Players.GetQueryUnit(pid); }, true]
+    ["QueryUnit", function (pid) { return Players.GetQueryUnit(pid); }, true]
   ];
-  var heroSrc = "";
+  var heroSrc = "", heroPick = "";
 
   function myHero() {
     if (heroCache.tick === DIAG.ticks) return heroCache.v;
@@ -580,14 +614,53 @@ var DH = (function () {
   }
   function findMyHero() {
     var pid = localPlayer();
-    if (pid < 0) { heroSrc = "нет номера игрока"; return -1; }
+    if (pid < 0) { heroSrc = "нет номера игрока"; heroPick = ""; return -1; }
+    var want = heroPick = pickedHero(pid);
     for (var i = 0; i < HERO_WAYS.length; i++) {
       var w = HERO_WAYS[i];
-      var ent = safe(function () { return w[1](pid); }, -1);
-      if (w[2] ? realHeroOf(ent, pid) : isEnt(ent)) { heroSrc = w[0]; return ent; }
+      var ent = safe(function () { return w[1](pid, want); }, -1);
+      if (w[2] ? mineHero(ent, pid, want) : isEnt(ent)) { heroSrc = w[0]; return ent; }
     }
-    heroSrc = "не найден";
+    heroSrc = want ? "выбран, но сущность не найдена" : "не найден";
     return -1;
+  }
+  // имя героя для экрана: по сущности, а если её нет — по выбору игрока
+  function myHeroUnit() {
+    var h = myHero();
+    return (h > 0 ? unitName(h) : "") || heroPick;
+  }
+
+  // Проверка API: что отвечает каждая функция, на которой держится поиск игрока и героя.
+  // Строки видны на «Главной» и в отчёте в консоли: по скриншоту видно, что именно молчит.
+  function show(v) {
+    if (v === undefined) return "нет";
+    if (v === null) return "null";
+    if (typeof v === "string") return v === "" ? "«»" : v;
+    if (Array.isArray(v)) return v.length + " шт";
+    if (typeof v === "object") return "объект";
+    return String(v);
+  }
+  function probe() {
+    function q(fn) { try { var v = fn(); return show(v); } catch (e) { return "ошибка"; } }
+    var pid = localPlayer();
+    var he = safe(function () { return Players.GetPlayerHeroEntityIndex(pid); }, -1);
+    var pu = safe(function () { return Players.GetLocalPlayerPortraitUnit(); }, -1);
+    var want = pickedHero(pid);
+    var heroes = safe(function () { return Entities.GetAllHeroEntities(); }, null);
+    return [
+      "игрок: GetLocalPlayer " + q(function () { return Players.GetLocalPlayer(); }) + " · GetLocalPlayerID " +
+        q(function () { return Game.GetLocalPlayerID(); }) + " · LocalPlayerInfo " + q(function () { return Game.GetLocalPlayerInfo(); }),
+      "выбран: " + q(function () { return Players.GetPlayerSelectedHero(pid); }) + " · id " + q(function () { return Players.GetSelectedHeroID(pid); }) +
+        " · команда " + q(function () { return Players.GetTeam(pid); }),
+      "HeroEntityIndex " + show(he) + " · IsValidEntity " + q(function () { return Entities.IsValidEntity(he); }) +
+        " · имя " + q(function () { return Entities.GetUnitName(he); }) + " · хозяин " + q(function () { return Entities.GetPlayerOwnerID(he); }),
+      "портрет " + show(pu) + " · имя " + q(function () { return Entities.GetUnitName(pu); }) + " · хозяин " +
+        q(function () { return Entities.GetPlayerOwnerID(pu); }) + " · выделено " + q(function () { return Players.GetSelectedEntities(pid); }),
+      "героев на карте " + show(heroes) + (heroes && heroes.length ? " (первый " + heroes[0] + " " + show(unitName(heroes[0])) + ")" : "") +
+        " · по имени " + (want ? q(function () { return Entities.GetAllEntitiesByClassname(want); }) : "—"),
+      "игроки: GetAllPlayerIDs " + q(function () { return Game.GetAllPlayerIDs(); }) + " · IsValidPlayerID " + playerIds().length +
+        " · PlayerInfo " + q(function () { return Game.GetPlayerInfo(pid); }) + " · карта " + q(function () { var m = Game.GetMapInfo(); return m && m.map_display_name; })
+    ];
   }
 
   // запасные способы — только если игра вообще не назвала команду (1 — это зрители, им верим)
@@ -650,10 +723,9 @@ var DH = (function () {
     var now = wall();
     if (now - PG.at < 0.5) return;
     PG.at = now;
-    var ids = safe(function () { return Game.GetAllPlayerIDs(); }, []) || [];
-    ids.forEach(function (pid) {
+    playerIds().forEach(function (pid) {
       var info = safe(function () { return Game.GetPlayerInfo(pid); }, null);
-      var team = info ? info.player_team_id : safe(function () { return Players.GetTeam(pid); }, 0);
+      var team = teamOf(pid);
       if (team !== 2 && team !== 3) return;
       if ((M.team === 2 || M.team === 3) && team !== M.team) return;   // данные врагов могут приходить с задержкой
       var cs = info ? info.player_connection_state : 2;
@@ -722,7 +794,7 @@ var DH = (function () {
 
   function mapKindOf(name) {
     var n = String(name || "").toLowerCase();
-    if (!n) return "dota";
+    if (!n || n === "start" || /(^|[\/\\])start(\.vpk)?$/.test(n)) return "dota";
     if (n.indexOf("hero_demo") >= 0 || n.indexOf("demo") >= 0) return "demo";
     if (/(^|[\/\\])dota(\.vpk)?$/.test(n) || n === "dota") return "dota";
     if (n.indexOf("dota") >= 0 && n.indexOf("addon") < 0) return "dota";
@@ -784,20 +856,20 @@ var DH = (function () {
     if (now - M.modeAt > 2) { M.modeAt = now; M.mode = detectMode(); }
     if (now - M.playersAt > 2) {
       M.playersAt = now;
-      var ids = safe(function () { return Game.GetAllPlayerIDs(); }, []) || [];
       var pl = 0, bots = 0;
-      ids.forEach(function (pid) {
-        var info = safe(function () { return Game.GetPlayerInfo(pid); }, null);
-        if (!info || (info.player_team_id !== 2 && info.player_team_id !== 3)) return;
+      playerIds().forEach(function (pid) {
+        var t = teamOf(pid);
+        if (t !== 2 && t !== 3) return;
         pl++;
-        if (!info.player_steamid || info.player_steamid === "0") bots++;
+        var info = safe(function () { return Game.GetPlayerInfo(pid); }, null);   // в обычном матче её может не быть
+        if (info && (!info.player_steamid || info.player_steamid === "0")) bots++;
       });
       M.players = pl;
       M.bots = bots;
     }
 
     // в консоль: что мод понял о матче (только когда что-то поменялось)
-    var unit = hero > 0 ? safe(function () { return Entities.GetUnitName(hero); }, "?") : "нет";
+    var unit = hero > 0 ? (unitName(hero) || "?") : (heroPick ? "нет (выбран " + heroPick + ")" : "нет");
     var ti = turboInfo();
     var sig = st + "|" + lp + "|" + team + "|" + unit + "|" + (M.mode ? M.mode.id : "") + "|" + ti.on + "|" + (clock === null ? "-" : "+");
     if (sig !== M.sig) {
@@ -815,6 +887,8 @@ var DH = (function () {
 
   // Подробный отчёт в консоль Dota: им можно поделиться, если мод не видит героя или режим.
   function dumpDiag(why) {
+    heroCache.tick = -1;
+    myHero();
     var pid = localPlayer();
     var lines = [
       "отчёт" + (why ? " (" + why + ")" : "") + " · v" + DH_VERSION + " · " + (HOST === "hud" ? "главный HUD" : "магазин"),
@@ -823,17 +897,16 @@ var DH = (function () {
         safe(function () { return typeof Players.GetTotalEarnedGold; }, "нет"),
       "игрок: " + LP_WAYS.map(function (w) { return w[0] + "=" + safe(w[1], "—"); }).join(", "),
       "герой: " + HERO_WAYS.map(function (w) {
-        var e = safe(function () { return w[1](pid); }, "—");
+        var e = safe(function () { return w[1](pid, heroPick); }, "—");
         return w[0] + "=" + e + (isEnt(e) ? " " + unitName(e) : "");
       }).join(", "),
-      "выбран: " + safe(function () { return Players.GetPlayerSelectedHero(pid); }, "?") + " · id " +
-        safe(function () { return Players.GetSelectedHeroID(pid); }, "?") + " · героев на карте " +
-        (safe(function () { return Entities.GetAllHeroEntities(); }, []) || []).length,
+      "выбран: " + (heroPick || "—") + " · герой найден через: " + heroSrc,
       "режим: " + modeText() + " (" + turboInfo().src + ") · классы: " + (M.mode ? M.mode.all + " на " + M.mode.where : "нет") +
         " · золото: " + passiveText(),
-      "панели: " + modePanels().slice(0, 12).map(panelName).join(" < "),
+      "панели: " + modePanels().slice(0, 12).map(panelName).join(" < ")
+    ].concat(probe().map(function (l) { return "API " + l; })).concat([
       "настройки: " + storeText() + " · код: " + codeText()
-    ];
+    ]);
     lines.forEach(function (l, i) { $.Msg("[DotaHelper] " + (i ? "· " : "") + l); });
   }
 
@@ -1566,7 +1639,7 @@ var DH = (function () {
     if (now - vis.at < 0.5) return vis.src;
     var src = [];
     function add(e) {
-      if (!Entities.IsValidEntity(e) || Entities.IsEnemy(e) || !Entities.IsAlive(e)) return;
+      if (!isEnt(e) || Entities.IsEnemy(e) || !Entities.IsAlive(e)) return;
       var p = Entities.GetAbsOrigin(e);
       var r = safe(function () { return Entities.GetCurrentVisionRange(e); }, 0);
       if (p && r > 0) src.push([p[0], p[1], r]);
@@ -1607,7 +1680,7 @@ var DH = (function () {
     var present = {};
     list.forEach(function (e) {
       try {
-        if (!Entities.IsValidEntity(e) || !Entities.IsEnemy(e) || !Entities.IsRealHero(e) || Entities.IsIllusion(e)) return;
+        if (!isEnt(e) || !Entities.IsEnemy(e) || !Entities.IsRealHero(e) || Entities.IsIllusion(e)) return;
         present[e] = true;
         var r = E[e];
         if (!r) {
@@ -2624,7 +2697,7 @@ var DH = (function () {
     var cn = lbl(ct, "", { fontSize: "13px", fontWeight: "bold", color: T.text, width: "100%", textOverflow: "ellipsis", whiteSpace: "nowrap" });
     var cs = lbl(ct, "", { fontSize: "11px", color: T.sub, width: "100%" });
     menu.always.push(function () {
-      var hero = myHero(), unit = hero > 0 ? Entities.GetUnitName(hero) : "";
+      var unit = myHeroUnit();
       if (unit && av.dhUnit !== unit) { av.dhUnit = unit; safe(function () { av.SetImage(heroIcon(unit)); }); }
       txt(cn, unit ? heroDisplayName(unit) : "Герой не выбран");
       txt(cs, (M.team === 2 ? "Свет" : M.team === 3 ? "Тьма" : "Зритель") + " · " + (M.clock === null ? (STAGES[M.state] || "—") : fmt(M.clock)));
@@ -3094,7 +3167,11 @@ var DH = (function () {
     kv(g, "Таймеры", function () { return timersActive() ? "работают" : "выключены (нестандартная карта)"; });
     var p = group(a, "Ты");
     kv(p, "Сторона", function () { return M.team === 2 ? "Свет (Radiant)" : M.team === 3 ? "Тьма (Dire)" : "нет (зритель)"; });
-    kv(p, "Герой", function () { var h = myHero(); return h < 0 ? "ещё не выбран" : heroDisplayName(Entities.GetUnitName(h)); });
+    kv(p, "Герой", function () {
+      var u = myHeroUnit();
+      if (!u) return "ещё не выбран";
+      return heroDisplayName(u) + (myHero() > 0 ? "" : " (данных героя игра не даёт)");
+    });
     var lp = function () { return localPlayer(); };
     kv(p, "Уровень", function () { return safe(function () { return Players.GetLevel(lp()); }, "?"); });
     kv(p, "K / D / A", function () { return safe(function () { return Players.GetKills(lp()) + " / " + Players.GetDeaths(lp()) + " / " + Players.GetAssists(lp()); }, "?"); });
@@ -3102,13 +3179,20 @@ var DH = (function () {
     kv(p, "GPM / XPM", function () {
       return safe(function () { return Math.round(Players.GetGoldPerMin(lp())) + " / " + Math.round(Players.GetXPPerMin(lp())); }, "?");
     });
+    var api = group(a, "Проверка API");
+    para(api, "Что отвечает игра на запросы мода про тебя и героя. Если герой не находится, пришли скриншот этого блока.");
+    var pr = { tick: -1, v: [] };
+    function prLine(i) {
+      return function () { if (pr.tick !== DIAG.ticks) { pr.tick = DIAG.ticks; pr.v = safe(probe, []); } return pr.v[i] || ""; };
+    }
+    for (var i = 0; i < 6; i++) liveText(api, prLine(i));
 
     presetGroup(b);
     var s2 = group(b, "Состояние мода");
     kv(s2, "Работает из", function () { return HOST === "hud" ? "главного HUD" : "магазина"; });
     kv(s2, "Настройки", storeText);
     kv(s2, "Номер игрока", function () { return M.lp >= 0 ? M.lp + " · " + lpSrc : "не найден"; });
-    kv(s2, "Герой найден через", function () { return myHero() > 0 ? heroSrc : "не найден"; });
+    kv(s2, "Герой найден через", function () { myHero(); return heroSrc; });
     kv(s2, "Режим узнали по", function () { return turboInfo().src; });
     kv(s2, "Класс режима", function () { return M.mode ? M.mode.all + " · " + M.mode.where : "не найден"; });
     kv(s2, "Пассивное золото", passiveText);

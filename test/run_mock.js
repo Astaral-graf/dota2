@@ -105,6 +105,10 @@ let heroListHidesDormant = false;
 let apiMode = "normal";
 // "normal": игра называет героя; "list": только список героев на карте (портрет — крип)
 let heroApi = "normal";
+// "custom": Game.* отдаёт всё, как в кастомке; "vanilla": как, похоже, в обычном матче —
+// GetAllPlayerIDs пуст, GetPlayerInfo и GetLocalPlayerInfo нет, карта «start», IsValidEntity всегда false
+let gameApi = "custom";
+let heroListEmpty = false, entitiesBroken = false;
 // заработанное золото: null — функции нет; иначе пассивное золото в секунду
 let passiveRate = null, earnedBonus = 0;
 let clipboard = null;
@@ -128,7 +132,7 @@ let ultReady = true;
 
 function E(e) { return ents[e]; }
 const Entities = {
-  IsValidEntity: (e) => !!ents[e],
+  IsValidEntity: (e) => (gameApi === "vanilla" ? false : !!ents[e]),
   IsAlive: (e) => ents[e].alive,
   GetAbsOrigin: (e) => [ents[e].x, ents[e].y, 128],
   GetHealthPercent: (e) => ents[e].hpPct,
@@ -138,13 +142,13 @@ const Entities = {
   IsRealHero: (e) => !!ents[e].hero,
   IsIllusion: () => false,
   IsMoving: (e) => !!ents[e].moving,
-  GetUnitName: (e) => ents[e].unit,
+  GetUnitName: (e) => (ents[e] ? ents[e].unit : ""),
   GetPlayerOwnerID: (e) => (ents[e].pid === undefined ? -1 : ents[e].pid),
   GetCurrentVisionRange: (e) => ents[e].vision || 0,
-  GetAllHeroEntities: () => Object.keys(ents).map(Number).filter(e => ents[e].hero && !(heroListHidesDormant && ents[e].dormant)),
+  GetAllHeroEntities: () => (heroListEmpty ? [] : Object.keys(ents).map(Number).filter(e => ents[e].hero && !(heroListHidesDormant && ents[e].dormant))),
   GetAllBuildingEntities: () => Object.keys(ents).map(Number).filter(e => ents[e].building),
   GetAllCreatureEntities: () => Object.keys(ents).map(Number).filter(e => ents[e].creature),
-  GetAllEntitiesByClassname: (c) => (c === "dota_minimap_boundary" ? [900, 901] : []),
+  GetAllEntitiesByClassname: (c) => (c === "dota_minimap_boundary" ? [900, 901] : Object.keys(ents).map(Number).filter(e => ents[e].unit === c)),
   IsTower: (e) => !!ents[e].tower,
   IsFort: () => false,
   GetItemInSlot: (e, s) => (e === heroEnt && slots[s] !== undefined ? slots[s] : -1),
@@ -186,13 +190,13 @@ function makeSandbox(ctxPanel) {
       IsGamePaused: () => paused,
       IsDayTime: () => dayTime,
       IsInToolsMode: () => false,
-      GetMapInfo: () => ({ map_name: "maps/dota.vpk", map_display_name: "dota" }),
-      GetAllPlayerIDs: () => [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+      GetMapInfo: () => (gameApi === "vanilla" ? { map_name: "maps/start.vpk", map_display_name: "start" } : { map_name: "maps/dota.vpk", map_display_name: "dota" }),
+      GetAllPlayerIDs: () => (gameApi === "vanilla" ? [] : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]),
       GetLocalPlayerID: () => (apiMode === "normal" ? 0 : -1),
-      GetLocalPlayerInfo: () => ({ player_id: 0, player_team_id: localTeam, player_selected_hero_entity_index: heroApi === "normal" ? heroEnt : -1, player_is_local: true }),
+      GetLocalPlayerInfo: () => (gameApi === "vanilla" ? undefined : { player_id: 0, player_team_id: localTeam, player_selected_hero_entity_index: heroApi === "normal" ? heroEnt : -1, player_is_local: true }),
       WorldToScreenX: w2sX,
       WorldToScreenY: w2sY,
-      GetPlayerInfo: (pid) => ({ player_team_id: pid < 5 ? 2 : 3, player_steamid: pid === 0 ? "76561190000000000" : "0" }),
+      GetPlayerInfo: (pid) => (gameApi === "vanilla" ? undefined : { player_team_id: pid < 5 ? 2 : 3, player_steamid: pid === 0 ? "76561190000000000" : "0" }),
       GetScreenHeight: () => 1620,
       GetScreenWidth: () => 2880,
       EmitSound: (n) => { sounds.push(n); return 1; },
@@ -211,6 +215,9 @@ function makeSandbox(ctxPanel) {
       GetPlayerHeroEntityIndex: () => (apiMode === "normal" && heroApi === "normal" ? heroEnt : -1),
       GetLocalPlayerPortraitUnit: () => (heroApi === "normal" ? heroEnt : 201),
       GetPlayerSelectedHero: () => "npc_dota_hero_juggernaut",
+      GetSelectedHeroID: () => 8,
+      IsValidPlayerID: (pid) => pid >= 0 && pid < 10,
+      GetMaxPlayers: () => 24,
       get GetTotalEarnedGold() {
         return passiveRate === null ? undefined : (pid) => Math.floor(600 + passiveRate * Math.max(0, clock) + (pid === 0 ? earnedBonus : 0));
       },
@@ -1101,13 +1108,45 @@ runWall(0.3);
   Entities.IsValidEntity = isValid;
   heroApi = "normal";
   assert.strictEqual(DH8._myHero(), heroEnt);
-  assert.strictEqual(DH8._heroSrc(), "Players.GetPlayerHeroEntityIndex");
+  assert.strictEqual(DH8._heroSrc(), "HeroEntityIndex");
 
+
+  // ---- как в обычном матче: Game.* про игроков пуст, карта «start», IsValidEntity всегда «нет» ----
+  gameApi = "vanilla";
+  clock = 0.5; gameState = 10;
+  runWall(2.5);
+  run(20);
+  assert.strictEqual(DH8._myHero(), heroEnt, "герой найден, хотя IsValidEntity отвечает «нет»: " + DH8._heroSrc());
+  assert.strictEqual(DH8._heroSrc(), "HeroEntityIndex");
+  assert.strictEqual(DH8._match().players, 10, "игроки посчитаны через Players.IsValidPlayerID");
+  assert.strictEqual(DH8._match().mapKind, "dota", "карта «start» — не кастомка");
+  assert.strictEqual(DH8._match().team, 2);
+  assert.ok(DH8._enemies()[101] && DH8._enemies()[102], "враги в списке, хотя IsValidEntity отвечает «нет»");
+  // игра не называет сущность героя и список героев пуст: находим по имени выбранного героя
+  heroApi = "list"; heroListEmpty = true;
+  assert.strictEqual(DH8._myHero(), heroEnt, "герой по имени: " + DH8._heroSrc());
+  assert.strictEqual(DH8._heroSrc(), "по имени героя");
+  // Entities не отвечают совсем: сущности нет, но кто ты — видно по выбору героя
+  const saveEnt = Object.assign({}, Entities);
+  for (const k of Object.keys(Entities)) Entities[k] = () => { throw new Error("нет доступа"); };
+  assert.strictEqual(DH8._myHero(), -1);
+  assert.strictEqual(DH8._heroSrc(), "выбран, но сущность не найдена");
+  DH8._toggleMenu();
+  W8.hud.FindChildTraverse("DotaHelperTab_home").events.onactivate();
+  runWall(0.3);
+  const homeText = allPanels.filter(p => p.valid && p.type === "Label" && isInside(p, W8.hud)).map(p => p.text).join("\n");
+  assert.ok(/juggernaut \(данных героя игра не даёт\)/.test(homeText), "на главной видно выбранного героя");
+  assert.ok(/выбран: npc_dota_hero_juggernaut · id 8 · команда 2/.test(homeText), "проверка API на экране:\n" + homeText.split("\n").filter(t => /^(игрок|выбран|HeroEntity|портрет|героев|игроки):/.test(t) || /^HeroEntity/.test(t)).join("\n"));
+  assert.ok(/HeroEntityIndex -1 · IsValidEntity ошибка/.test(homeText), "видно, что Entities не отвечает");
+  assert.ok(/игроки: GetAllPlayerIDs 0 шт · IsValidPlayerID 10 · PlayerInfo нет · карта ошибка|игроки: GetAllPlayerIDs 0 шт · IsValidPlayerID 10 · PlayerInfo нет · карта start/.test(homeText), "игроки в проверке API");
+  DH8._toggleMenu();
+  Object.assign(Entities, saveEnt);
+  heroApi = "normal"; heroListEmpty = false; gameApi = "custom";
   // отчёт в консоль
   const before = msgs.length;
   DH8._dumpDiag("тест");
   const rep = msgs.slice(before);
-  assert.ok(/^\[DotaHelper\] отчёт \(тест\) · v/.test(rep[0]) && rep.some(m => /^\[DotaHelper\] · герой: Players\.GetPlayerHeroEntityIndex=5 npc_dota_hero_juggernaut/.test(m)),
+  assert.ok(/^\[DotaHelper\] отчёт \(тест\) · v/.test(rep[0]) && rep.some(m => /^\[DotaHelper\] · герой: HeroEntityIndex=5 npc_dota_hero_juggernaut/.test(m)),
     "отчёт: " + rep.join(" | "));
   W8.win.DeleteAsync(); runWall(0.3);
 }
