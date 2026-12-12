@@ -27,6 +27,7 @@ class Panel {
     this.hittest = true; this.hittestchildren = true;
     this.actualuiscale_x = 1.5; this.actualuiscale_y = 1.5;
     this.pos = { x: 0, y: 0 }; this.w = 0; this.h = 0;
+    this.paneltype = type; this.classes = new Set(); this.attrs = {};
     if (parent) parent.children.push(this);
     allPanels.push(this);
   }
@@ -45,6 +46,9 @@ class Panel {
   SetImage(p) { this.image = p; }
   SetScaling() {}
   GetPositionWithinWindow() { return this.pos; }
+  BHasClass(c) { return this.classes.has(c); }
+  GetAttributeString(k, d) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : d; }
+  SetAttributeString(k, v) { this.attrs[k] = String(v); }
 }
 
 function runDue() {
@@ -63,8 +67,13 @@ function dollar(ctxPanel) {
     BImageFileExists: () => true,
     DispatchEvent: (name) => dispatched.push(name),
     RegisterKeyBind: (p, key, fn) => panoramaKeys.push({ p, key, fn }),
+    get persistentStorage() { return pstoreOn ? pstore : undefined; },
   };
 }
+// $.persistentStorage: в Dota может не быть, поэтому проверяем оба случая
+let pstoreOn = true;
+const pstore = { data: {}, writes: 0, getItem(k) { return this.data[k] === undefined ? null : this.data[k]; },
+  setItem(k, v) { this.data[k] = String(v); this.writes++; } };
 
 // ---------------- игровой мир ----------------
 let clock = -20, gameState = 8, paused = false, dayTime = true;
@@ -76,10 +85,14 @@ const panoramaKeys = [];
 const me = { kills: 0, deaths: 0, level: 1, lh: 0, abilityPoints: 0, respawn: 0, buyback: true };
 const respawnByPid = {};
 let heroListHidesDormant = false;
+// "normal": Players.* знают своего игрока; "infoOnly": знает только Game.GetLocalPlayerInfo()
+let apiMode = "normal";
+const buffs = {};                       // ent -> [{name, dur, end}]
 const ents = {
   5: { unit: "npc_dota_hero_juggernaut", team: 2, x: 2500, y: -6300, alive: true, hp: 900, mp: 300, hpPct: 90, hero: true, vision: 1800, pid: 0 },
   101: { unit: "npc_dota_hero_axe", team: 3, x: 0, y: 0, alive: true, hp: 1000, mp: 300, hpPct: 100, hero: true, vision: 1800, pid: 5 },
   102: { unit: "npc_dota_hero_lina", team: 3, x: 6000, y: 6000, alive: true, hp: 700, mp: 500, hpPct: 100, hero: true, vision: 1800, pid: 6 },
+  6: { unit: "npc_dota_hero_lion", team: 2, x: 2400, y: -6200, alive: true, hp: 600, mp: 400, hpPct: 100, hero: true, vision: 1800, pid: 1 },
   201: { unit: "npc_dota_creep_goodguys_melee", team: 2, x: 0, y: -6200, alive: true, hp: 550, mp: 0, creature: true, vision: 750 },
   301: { unit: "npc_dota_goodguys_tower1_bot", team: 2, x: 4900, y: -6100, alive: true, hp: 1800, mp: 0, building: true, tower: true, vision: 1900 },
   302: { unit: "npc_dota_badguys_tower1_top", team: 3, x: -4900, y: 6000, alive: true, hp: 1800, mp: 0, building: true, tower: true, vision: 1900 },
@@ -100,7 +113,6 @@ const Entities = {
   GetHealthPercent: (e) => ents[e].hpPct,
   GetHealth: (e) => ents[e].hp,
   GetMana: (e) => ents[e].mp,
-  GetAbility: (e, i) => (i === 5 ? 77 : -1),
   IsEnemy: (e) => ents[e].team !== localTeam,
   IsRealHero: (e) => !!ents[e].hero,
   IsIllusion: () => false,
@@ -116,7 +128,21 @@ const Entities = {
   IsFort: () => false,
   GetItemInSlot: (e, s) => (e === heroEnt && slots[s] !== undefined ? slots[s] : -1),
   GetAbilityPoints: () => me.abilityPoints,
+  GetTeamNumber: (e) => ents[e].team,
+  GetHealthBarOffset: () => 200,
+  GetNumBuffs: (e) => (buffs[e] || []).length,
+  GetBuff: (e, i) => i,
+  GetAbility: (e, i) => { if (abilityThrows) throw new Error("тестовая ошибка"); return i === 5 ? 77 : -1; },
 };
+let abilityThrows = false;
+const Buffs = {
+  GetName: (e, b) => buffs[e][b].name,
+  GetDuration: (e, b) => buffs[e][b].dur,
+  GetRemainingTime: (e, b) => Math.max(0, buffs[e][b].end - wallNow),
+};
+// простая проекция мира на экран 2880x1620
+const w2sX = (x, y, z) => (x + 8000) / 16000 * 2880;
+const w2sY = (x, y, z) => (8000 - y) / 16000 * 1620 - z * 0.2;
 const Abilities = {
   GetAbilityType: () => 1,
   GetLevel: () => 1,
@@ -141,6 +167,10 @@ function makeSandbox(ctxPanel) {
       IsInToolsMode: () => false,
       GetMapInfo: () => ({ map_name: "maps/dota.vpk", map_display_name: "dota" }),
       GetAllPlayerIDs: () => [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+      GetLocalPlayerID: () => (apiMode === "normal" ? 0 : -1),
+      GetLocalPlayerInfo: () => ({ player_id: 0, player_team_id: localTeam, player_selected_hero_entity_index: heroEnt, player_is_local: true }),
+      WorldToScreenX: w2sX,
+      WorldToScreenY: w2sY,
       GetPlayerInfo: (pid) => ({ player_team_id: pid < 5 ? 2 : 3, player_steamid: pid === 0 ? "76561190000000000" : "0" }),
       GetScreenHeight: () => 1620,
       GetScreenWidth: () => 2880,
@@ -156,32 +186,47 @@ function makeSandbox(ctxPanel) {
       IsAltDown: () => mods.alt,
     },
     Players: {
-      GetLocalPlayer: () => 0,
-      GetPlayerHeroEntityIndex: () => heroEnt,
-      GetTeam: (pid) => (pid === 0 ? localTeam : 3),
+      GetLocalPlayer: () => (apiMode === "normal" ? 0 : -1),
+      GetPlayerHeroEntityIndex: () => (apiMode === "normal" ? heroEnt : -1),
+      GetLocalPlayerPortraitUnit: () => heroEnt,
+      GetTeam: (pid) => (pid === 0 ? (apiMode === "normal" ? localTeam : 0) : pid < 5 ? 2 : 3),
       IsSpectator: () => false,
       GetKills: () => me.kills, GetDeaths: () => me.deaths, GetAssists: () => 0, GetLevel: () => me.level,
       GetLastHits: () => me.lh, GetDenies: () => 0, GetGoldPerMin: () => 400, GetXPPerMin: () => 500, GetGold: () => 600,
       GetRespawnSeconds: (pid) => (pid === 0 ? me.respawn : (respawnByPid[pid] || 0)),
       CanPlayerBuyback: () => me.buyback,
     },
-    Entities, Abilities, Items,
+    Entities, Abilities, Items, Buffs,
     GameEvents: { Subscribe: (name, fn) => { gameSubs[name] = fn; return name; }, Unsubscribe: () => {} },
   };
 }
 
 // ---------------- контекст HUD ----------------
-const hud = new Panel("Panel", null, "Hud");
-const shop = new Panel("Panel", hud, "shop");
-const defaults = new Panel("Label", shop, "DotaHelperDefaults");
-defaults.text = "trail=neon;runelead=12;lastseen=True;accept=True;acceptdelay=5;key=DEL";
-const minimap = new Panel("Panel", hud, "minimap");
-minimap.pos = { x: 30, y: 1290 }; minimap.w = 300; minimap.h = 300;   // экранные пиксели, масштаб 1.5
-
-const hudBox = makeSandbox(shop);
-vm.createContext(hudBox);
-vm.runInContext(HUD_SRC + "\nthis.DH = DH;", hudBox, { filename: "dota_helper.js" });
-const DH = hudBox.DH;
+// Окно -> HUD (DOTAHud, основной хост) -> HUDElements (метка Minify) и магазин (запасной хост)
+const DEFAULTS_TEXT = "trail=neon;runelead=12;lastseen=True;accept=True;acceptdelay=5;key=DEL;flash=70";
+function makeHud() {
+  const win = new Panel("Panel", null, "DotaHud");
+  const hud = new Panel("DOTAHud", win, "Hud");
+  const elements = new Panel("Panel", hud, "HUDElements");
+  const defaults = new Panel("Label", elements, "DotaHelperDefaults");
+  defaults.text = DEFAULTS_TEXT;
+  const shop = new Panel("DOTAHUDShop", hud, "shop");
+  const minimap = new Panel("Panel", hud, "minimap");
+  minimap.pos = { x: 30, y: 1290 }; minimap.w = 300; minimap.h = 300;   // экранные пиксели, масштаб 1.5
+  return { win, hud, elements, defaults, shop, minimap };
+}
+function startInstance(ctxPanel) {
+  const box = makeSandbox(ctxPanel);
+  vm.createContext(box);
+  vm.runInContext(HUD_SRC + "\nthis.DH = DH;", box, { filename: "dota_helper.js" });
+  return box.DH;
+}
+const W = makeHud();
+const hud = W.hud, shop = W.shop;
+// запасной экземпляр (магазин) грузится первым и берёт работу, потом основной (HUD) её забирает
+const DHshop = startInstance(shop);
+assert.ok(DHshop._owning() && DHshop._host === "shop", "запасной экземпляр начал работу, пока основного нет");
+const DH = startInstance(hud);
 const S = () => DH._settings();
 
 const seenCards = new Set(), centerTexts = [];
@@ -205,6 +250,7 @@ function findButton(rootPanel, text) {
   return allPanels.find(p => p.valid && p.type === "Button" && p.dhLabel && p.dhLabel.text === text && isInside(p, rootPanel));
 }
 function isInside(p, r) { while (p) { if (p === r) return true; p = p.parent; } return false; }
+const posOf = (p) => p.style.position.split(" ").map(parseFloat);
 
 // ---------------- чистые функции ----------------
 assert.deepStrictEqual(Array.from(DH._occurrencesBetween({ start: 360, interval: 120 }, 350, 600)), [360, 480, 600]);
@@ -223,15 +269,21 @@ assert.strictEqual(DH._mapKindOf("hero_demo_main"), "demo");
 assert.match(DH._hsl(200, 1, 0.6), /^#[0-9a-f]{6}$/);
 
 // ---------------- запуск ----------------
-assert.ok(hud.FindChildTraverse("DotaHelperRoot"), "корневая панель создана");
+runWall(0.3);
+assert.ok(DH._owning() && DH._host === "hud", "основной экземпляр (HUD) работает");
+assert.ok(!DHshop._owning(), "запасной уступил основному");
+assert.strictEqual(hud.Children().filter(p => p.id === "DotaHelperRoot").length, 1, "на экране один корень мода");
 assert.strictEqual(S().fx.trail, "neon", "трейл из настроек Minify");
-assert.strictEqual(S().timers.bounty.lead, 12, "упреждение рун из настроек Minify");
+assert.strictEqual(S().runeLead, 12, "упреждение рун из настроек Minify");
+assert.strictEqual(S().fx.flashPower, 70, "яркость вспышек из настроек Minify");
 assert.ok(typeof commands.dota_helper_menu === "function", "консольная команда зарегистрирована");
 assert.deepStrictEqual(keybinds[0], ["DEL", "dota_helper_menu"], "клавиша Delete привязана");
 const keyFns = (code) => panoramaKeys.filter(k => k.key === code);
 assert.ok(keyFns("key_delete").some(k => k.p === "") && keyFns("key_delete").some(k => k.p && k.p.id),
   "RegisterKeyBind: глобально и на панели: " + panoramaKeys.map(k => k.key + "@" + (k.p === "" ? "''" : k.p.id)).join(", "));
-assert.ok(msgs[0].indexOf("[DotaHelper] загружен") === 0, "сообщение о загрузке: " + msgs[0]);
+assert.ok(msgs.some(m => m.indexOf("[DotaHelper] загружен v") === 0 && /· HUD ·/.test(m)), "сообщение о загрузке: " + msgs.join(" | "));
+assert.ok(msgs.some(m => /^\[DotaHelper\] матч: Подготовка .* игрок 0 · команда 2 · герой npc_dota_hero_juggernaut/.test(m)),
+  "в консоли видно, что мод понял о матче: " + msgs.join(" | "));
 
 // руны и большой отсчёт
 run(1);
@@ -309,7 +361,7 @@ stepOnce();
 assert.ok([...seenCards].some(k => k.startsWith("roshan_dup@")), "повторная отметка Рошана не сбивает таймер");
 gameSubs.dota_miniboss_kill({ teamnumber: 2 });
 run(101);
-assert.ok([...seenCards].some(k => k.startsWith("tormentor@")), "Торментор убит");
+assert.ok([...seenCards].some(k => k.startsWith("tormentor_kill@")), "Торментор убит");
 
 // убийства, уровень, смерть
 me.kills = 1; run(102);
@@ -341,11 +393,57 @@ ents[5].x = 0; ents[5].y = 0;
 run(200);
 assert.ok(!seenCards.has("pull@195"), "нет отвода, когда герой на миде");
 
+// Рошан по правилам 7.42: каждое следующее убийство на минуту быстрее, минимум 5–8 минут
+assert.deepStrictEqual(Array.from(DH._roshanWindow(1)), [480, 660]);
+assert.deepStrictEqual(Array.from(DH._roshanWindow(2)), [420, 600]);
+assert.deepStrictEqual(Array.from(DH._roshanWindow(4)), [300, 480]);
+assert.deepStrictEqual(Array.from(DH._roshanWindow(7)), [300, 480]);
+
+// ---------------- полоски над героями ----------------
+const worldPanel = hud.FindChildTraverse("DotaHelperWorld");
+const barsShown = () => DH._world().pool.filter(q => q.on);
+// союзник телепортируется; у Axe BKB, но Axe в тумане
+buffs[6] = [{ name: "modifier_teleporting", dur: 3, end: wallNow + 3 }, { name: "modifier_item_phase_boots_active", dur: 3, end: wallNow + 3 }];
+buffs[101] = [{ name: "modifier_black_king_bar_immune", dur: 9, end: wallNow + 9 }];
+runWall(0.5);
+let bars = barsShown();
+assert.strictEqual(bars.length, 1, "одна полоска: ТП союзника (Axe в тумане, фазы не отслеживаем): " + bars.map(q => q.name.text));
+assert.strictEqual(bars[0].name.text, "ТП");
+const [bx, by] = posOf(bars[0].o);
+const expX = w2sX(2400, -6200, 328) / 1.5 - 58, expY = w2sY(2400, -6200, 328) / 1.5 - 44;
+assert.ok(Math.abs(bx - expX) < 1 && Math.abs(by - expY) < 1, "полоска над союзником: " + bars[0].o.style.position + " ожидали " + expX + " " + expY);
+assert.ok(parseFloat(bars[0].fill.style.width) < 90 && parseFloat(bars[0].fill.style.width) > 60, "полоска убывает: " + bars[0].fill.style.width);
+// союзник идёт: полоска едет вместе с ним
+ents[6].x += 600; stepOnce();
+assert.ok(posOf(barsShown()[0].o)[0] > bx + 50, "полоска двигается вместе с героем");
+// Axe вышел из тумана рядом с нами
+heroListHidesDormant = false;
+ents[101].dormant = false; ents[101].x = 300; ents[101].y = 200; ents[101].moving = true;
+runWall(0.6, () => { ents[101].x += 3; });
+bars = barsShown();
+assert.deepStrictEqual([...bars.map(q => q.name.text)].sort(), ["BKB", "ТП"], "видимый враг с BKB: " + bars.map(q => q.name.text));
+// ТП закончился (Axe всё ещё на виду и двигается)
+runWall(3, () => { ents[101].x += 3; });
+assert.deepStrictEqual([...barsShown().map(q => q.name.text)], ["BKB"], "полоска ТП исчезла, когда ТП закончился");
+S().world.on = false; stepOnce();
+assert.strictEqual(barsShown().length, 0, "полоски выключаются");
+S().world.on = true;
+buffs[6] = []; buffs[101] = [];
+ents[101].dormant = true; ents[101].moving = true;
+
+// ---------------- ошибка в одной части не ломает остальное ----------------
+abilityThrows = true;
+const twRight = () => DH._el().timers.FindChildTraverse("DotaHelperPanelHead").children.filter(c => c.type === "Label").pop().text;
+const before = twRight();
+runWall(1.2);
+abilityThrows = false;
+assert.ok(DH._diag().count > 0 && /герой/.test(DH._diag().last), "ошибка записана: " + DH._diag().last);
+assert.notStrictEqual(twRight(), before, "окно таймеров продолжает обновляться при ошибке в другой части");
+
 // ---------------- мышь ----------------
 // экранные пиксели -> единицы корня: масштаб 1.5, корень в (0,0)
 const SC = 1.5;
 const toScreen = (x, y) => [x * SC, y * SC];
-const posOf = (p) => p.style.position.split(" ").map(parseFloat);
 function moveCursor(x, y) { cursor[0] = x; cursor[1] = y; }
 
 for (let i = 0; i < 12; i++) { moveCursor(600 + i * 20, 500 + i * 6); stepOnce(); }
@@ -431,13 +529,24 @@ const [mx0, my0] = posOf(menuWin);
 assert.ok(Math.abs(mx0 - (1920 - 920) / 2) < 0.5 && Math.abs(my0 - (1080 - 640) / 2) < 0.5, "меню по центру: " + menuWin.style.position);
 const content = () => hud.FindChildTraverse("DotaHelperMenuContent");
 const descendants = (p) => p.children.filter(c => c.valid).reduce((n, c) => n + 1 + descendants(c), 0);
-const TABS = ["home", "timers", "roshan", "enemies", "hero", "interface", "alerts", "cursor", "match", "accept", "config"];
+const TABS = ["home", "timers", "roshan", "world", "enemies", "hero", "interface", "alerts", "cursor", "accept", "config"];
+const ctlTabs = {};
 for (const tab of TABS) {
   hud.FindChildTraverse("DotaHelperTab_" + tab).events.onactivate();
   runWall(0.15);
   assert.ok(descendants(content()) > 15, "вкладка " + tab + " заполнена: " + descendants(content()));
   assert.strictEqual(DH._menu().tab, tab);
+  allPanels.filter(p => p.valid && isInside(p, content()) && /^(DHc_|DHs_|DotaHelperPreset_)/.test(p.id))
+    .forEach(p => { (ctlTabs[p.id] = ctlTabs[p.id] || new Set()).add(tab); });
 }
+assert.ok(!hud.FindChildTraverse("DotaHelperTab_match"), "вкладки «Матч» больше нет: она внутри «Главной»");
+const dup = Object.entries(ctlTabs).filter(([, t]) => t.size > 1).map(([id, t]) => id + ": " + [...t].join(", "));
+assert.deepStrictEqual(dup, [], "одна и та же настройка в нескольких вкладках");
+assert.deepStrictEqual([...ctlTabs.DotaHelperPreset_min], ["home"], "пресеты только на «Главной»");
+// в таймерах больше нет ползунков времени
+hud.FindChildTraverse("DotaHelperTab_timers").events.onactivate();
+assert.ok(!allPanels.some(p => p.valid && isInside(p, content()) && /^DHs_timers/.test(p.id)), "нет ползунков таймингов");
+assert.ok(/каждые 4 минуты/.test(labelsIn(content())) && /Святилища мудрости/i.test(labelsIn(content())), "тайминги описаны в меню");
 
 // подсказка внизу меню при наведении
 hud.FindChildTraverse("DotaHelperTab_cursor").events.onactivate();
@@ -492,10 +601,22 @@ assert.strictEqual(DH._menu().tabs.interface.dhBar.style.backgroundColor, "#ff54
 byId("DHp_ui_size_timers").events.onactivate();
 assert.strictEqual(el.timers.children[0].style.uiScale, "105%", "размер окна таймеров");
 
-hud.FindChildTraverse("DotaHelperTab_match").events.onactivate();
+hud.FindChildTraverse("DotaHelperTab_home").events.onactivate();
 runWall(0.2);
 const matchText = labelsIn(menuWin);
-assert.ok(/Игра идёт/.test(matchText) && /Свет/.test(matchText) && /ботов 9/.test(matchText), "вкладка «Матч»:\n" + matchText);
+assert.ok(/Игра идёт/.test(matchText) && /Свет/.test(matchText) && /ботов 9/.test(matchText) && /Juggernaut|juggernaut/.test(matchText),
+  "«Главная» показывает матч:\n" + matchText);
+assert.ok(/HUD \(основной\)/.test(matchText), "видно, откуда работает мод");
+
+// яркость вспышек
+hud.FindChildTraverse("DotaHelperTab_alerts").events.onactivate();
+S().fx.flashPower = 0; maxEdge = 0;
+byId("DotaHelperFlashTest").events.onactivate(); runWall(0.3);
+assert.strictEqual(maxEdge, 0, "яркость 0: вспышки нет");
+S().fx.flashPower = 40; maxEdge = 0;
+byId("DotaHelperFlashTest").events.onactivate(); runWall(0.3);
+assert.ok(maxEdge > 0.3 && maxEdge <= 0.4 + 1e-9, "яркость 40%: вспышка слабее: " + maxEdge);
+S().fx.flashPower = 70;
 
 hud.FindChildTraverse("DotaHelperTab_hero").events.onactivate();
 byId("DHm_hero_lowHp").events.onactivate();
@@ -511,12 +632,13 @@ keyFns("key_delete").forEach(k => k.fn("keyboard", 1, k.p));
 assert.ok(DH._menu().open, "старая клавиша Delete больше не закрывает меню");
 assert.ok(labelsIn(DH._el().gear).indexOf("Insert") >= 0, "на кнопке «Меню» новая клавиша");
 
-// пресеты
+// пресеты (на «Главной»)
+hud.FindChildTraverse("DotaHelperTab_home").events.onactivate();
 byId("DotaHelperPreset_min").events.onactivate();
-assert.ok(S().fx.trail === "off" && !S().timers.pull.on && S().timers.bounty.on && S().menuKey === "INS" && S().ui.accent === "#ff5468",
+assert.ok(S().fx.trail === "off" && !S().timers.pull.on && S().timers.bounty.on && !S().world.on && S().menuKey === "INS" && S().ui.accent === "#ff5468",
   "пресет «Минимум» не трогает клавишу и тему");
 byId("DotaHelperPreset_all").events.onactivate();
-assert.ok(S().fx.trail === "rainbow" && S().timers.lotus.on && S().ui.watermark, "пресет «Всё включено»");
+assert.ok(S().fx.trail === "rainbow" && S().timers.lotus.on && S().world.on && S().ui.watermark, "пресет «Всё включено»");
 
 // перетаскивание меню за заголовок
 const head = byId("DotaHelperMenuHead");
@@ -602,15 +724,86 @@ run(-50);
 assert.ok(DH._match().spectator, "зритель распознан");
 assert.strictEqual(Object.keys(DH._enemies()).length, 0, "в режиме зрителя врагов не отслеживаем");
 localTeam = 2;
+run(-40);
+assert.ok(!DH._match().spectator, "снова игрок");
 
-const known = /^\[DotaHelper\] (загружен|сброс состояния|границы миникарты)/;
-const errors = msgs.filter(m => !known.test(m));
+// ---------------- Турбо ----------------
+assert.ok(!DH._turbo().on, "обычный матч");
+hud.classes.add("DOTA_GAMEMODE_TURBO");
+runWall(2.5);
+assert.ok(DH._turbo().on && /класс/.test(DH._turbo().src), "Турбо по классу HUD: " + JSON.stringify(DH._turbo()));
+assert.deepStrictEqual(Array.from(DH._roshanWindow(1)), [240, 330], "в Турбо Рошан вдвое быстрее");
+clock = 410; gameState = 10;
+run(452);
+assert.ok(seenCards.has("tormentor@450"), "в Турбо Торментор в 7:30");
+gameSubs.dota_miniboss_kill({});
+stepOnce();
+const tb = Object.values(DH._oneshots()).find(o => /^tormentor_back/.test(o.id));
+assert.ok(tb && tb.period === 300, "в Турбо Торментор возвращается через 5 минут: " + (tb && tb.period));
+hud.classes.delete("DOTA_GAMEMODE_TURBO");
+
+// ---------------- настройки переживают новый матч ----------------
+DH._flush();
+const mySettings = JSON.parse(JSON.stringify(S()));
+assert.ok(pstore.data.dota_helper_settings_v3, "настройки записаны в постоянное хранилище");
+assert.ok(sharedUI.DotaHelper.saved, "и в общий объект Dota");
+// новый матч в той же Dota, постоянного хранилища нет: старый HUD удалён, создан новый
+pstoreOn = false;
+W.win.DeleteAsync();
+runWall(0.3);
+const W2 = makeHud();
+const DH2 = startInstance(W2.hud);
+runWall(0.3);
+assert.ok(DH2._owning(), "новый HUD: мод запустился");
+assert.strictEqual(DH2._settings().ui.accent, mySettings.ui.accent, "акцентный цвет сохранился");
+assert.strictEqual(DH2._settings().fx.trail, mySettings.fx.trail, "трейл сохранился");
+assert.strictEqual(DH2._settings().menuKey, "INS", "клавиша сохранилась");
+assert.strictEqual(DH2._store().from, "память Dota");
+// перезапуск Dota: общего объекта нет, есть постоянное хранилище; в Minify поменяли трейл
+pstoreOn = true;
+W2.win.DeleteAsync();
+runWall(0.3);
+for (const k of Object.keys(sharedUI)) delete sharedUI[k];
+const W3 = makeHud();
+W3.defaults.text = DEFAULTS_TEXT.replace("trail=neon", "trail=comet");
+apiMode = "infoOnly";                   // и Players.* молчат: герой и команда из GetLocalPlayerInfo
+const DH3 = startInstance(W3.hud);
+runWall(0.5);
+assert.strictEqual(DH3._store().from, "постоянное хранилище");
+assert.strictEqual(DH3._settings().ui.accent, mySettings.ui.accent, "после перезапуска цвет из хранилища");
+assert.strictEqual(DH3._settings().fx.trail, "comet", "изменённое в Minify значение главнее сохранённого");
+assert.strictEqual(DH3._settings().runeLead, mySettings.runeLead, "неизменённое в Minify не перетирает сохранённое");
+assert.ok(DH3._match().hero === heroEnt && DH3._match().team === 2 && !DH3._match().spectator,
+  "герой и команда найдены запасным способом: " + JSON.stringify({ hero: DH3._match().hero, team: DH3._match().team }));
+apiMode = "normal";
+
+// запасной хост забирает работу, если основной замолчал, и отдаёт, когда тот вернулся
+const DH3shop = startInstance(W3.shop);
+runWall(0.6);
+assert.ok(DH3._owning() && !DH3shop._owning(), "запасной ждёт, пока основной работает");
+W3.hud.SetAttributeString("dh_owner", "hud_dead"); W3.hud.SetAttributeString("dh_beat", String(wallNow * 1000 - 5000));
+runWall(0.3);
+assert.ok(!DH3._owning(), "основной увидел чужого владельца и уступил");
+runWall(3);
+assert.ok(DH3shop._owning() || DH3._owning(), "кто-то из экземпляров снова работает");
+runWall(1);
+assert.ok(DH3._owning() && !DH3shop._owning(), "в итоге работает основной");
+assert.strictEqual(W3.hud.Children().filter(p => p.id === "DotaHelperRoot" && p.valid).length, 1, "один корень мода");
+
+const known = /^\[DotaHelper\] (загружен|сброс состояния|границы миникарты|матч:|работу взял другой экземпляр)/;
+const errors = msgs.filter(m => !known.test(m) && !/тестовая ошибка/.test(m));
 assert.deepStrictEqual(errors, [], "ошибки в HUD-скрипте: " + errors.join("; "));
 
 // ---------------- авто-принятие ----------------
-function acceptRun(cfgText, sharedAccept) {
-  const popup = new Panel("Panel", null, "PopupAcceptMatch");
+let lastPopup = null;
+function acceptRun(cfgText, sharedAccept, saved) {
+  if (lastPopup) lastPopup.DeleteAsync();          // прошлое окно закрыто
+  const popup = lastPopup = new Panel("Panel", null, "PopupAcceptMatch");
   if (cfgText !== null) { const l = new Panel("Label", popup, "DotaHelperAcceptCfg"); l.text = cfgText; }
+  if (!sharedUI.DotaHelper) sharedUI.DotaHelper = {};
+  pstoreOn = !!saved;
+  if (saved) pstore.data.dota_helper_settings_v3 = JSON.stringify(saved); else delete pstore.data.dota_helper_settings_v3;
+  delete sharedUI.DotaHelper.saved;
   if (sharedAccept) sharedUI.DotaHelper.settings = { accept: sharedAccept }; else delete sharedUI.DotaHelper.settings;
   const box = makeSandbox(popup);
   vm.createContext(box);
@@ -641,7 +834,18 @@ assert.deepStrictEqual(dispatched, ["DOTAPlayAcceptMatch"], "настройка 
 r = acceptRun("on=True;delay=<&dh_auto_accept_delay>", null);
 assert.strictEqual(r.A._state().cfg.delay, 3, "неподставленное значение Minify игнорируется");
 
-const errors2 = msgs.filter(m => !known.test(m) && !/авто-принятие|матч принят/.test(m));
+// сохранённое в меню (постоянное хранилище) главнее Minify, пока в Minify ничего не меняли
+const savedOff = { base: "trail=neon;accept=True;acceptdelay=2", s: { accept: { on: false, delay: 2 } } };
+r = acceptRun("on=True;delay=2", null, savedOff);
+runWall(3);
+assert.deepStrictEqual(dispatched, [], "выключено в меню мода и сохранено");
+assert.strictEqual(r.A._state().cfg.from, "меню мода");
+r = acceptRun("on=True;delay=1", null, savedOff);
+runWall(1.3);
+assert.deepStrictEqual(dispatched, ["DOTAPlayAcceptMatch"], "в Minify поменяли задержку: главнее Minify");
+pstoreOn = false;
+
+const errors2 = msgs.filter(m => !known.test(m) && !/тестовая ошибка/.test(m) && !/авто-принятие|матч принят/.test(m));
 assert.deepStrictEqual(errors2, [], "ошибки: " + errors2.join("; "));
 
 console.log("OK: карточек", seenCards.size, "| звуков", sounds.length, "| большой отсчёт:", centerTexts.join(" "));

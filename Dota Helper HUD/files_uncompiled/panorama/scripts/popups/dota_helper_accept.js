@@ -5,7 +5,9 @@
 // обратный отсчёт и кнопка «Отмена».
 //
 // Настройки: Minify кладёт в окно скрытую метку DotaHelperAcceptCfg с текстом "on=True;delay=3".
-// Если в этой сессии Dota ты менял авто-принятие в меню мода (Delete), берётся оно.
+// Если авто-принятие меняли в меню мода, берётся сохранённое значение (постоянное хранилище
+// Panorama или общий объект Dota). Исключение: если после этого поменяли настройки в Minify,
+// главнее Minify.
 
 var DotaHelperAccept = (function () {
   var ctx = $.GetContextPanel();
@@ -21,25 +23,46 @@ var DotaHelperAccept = (function () {
   function given(v) { return v !== undefined && v !== "" && String(v).indexOf("<&") < 0; }
   function truthy(v) { v = String(v).trim().toLowerCase(); return !(v === "" || v === "false" || v === "0" || v === "no" || v === "off" || v === "none"); }
 
+  var STORE_KEY = "dota_helper_settings_v3";
+
+  function readSaved() {
+    try {
+      var p = $.persistentStorage;
+      if (p && typeof p.getItem === "function") {
+        var raw = p.getItem(STORE_KEY);
+        if (raw) return JSON.parse(raw);
+      }
+    } catch (e) { /* нет постоянного хранилища */ }
+    try {
+      var sh = GameUI.CustomUIConfig().DotaHelper;
+      if (sh && sh.saved) return JSON.parse(sh.saved);
+      if (sh && sh.settings) return { s: sh.settings };
+    } catch (e) { /* общего хранилища нет */ }
+    return null;
+  }
+
   function readConfig() {
     var cfg = { on: true, delay: 3, from: "стандартные" };
+    var kv = {};
     try {
       var lbl = ctx.FindChildTraverse("DotaHelperAcceptCfg");
       if (lbl && lbl.text) {
-        var kv = parseKV(lbl.text);
+        kv = parseKV(lbl.text);
         if (given(kv.on)) cfg.on = truthy(kv.on);
         if (given(kv.delay) && isFinite(parseFloat(kv.delay))) cfg.delay = parseFloat(kv.delay);
         cfg.from = "Minify";
       }
     } catch (e) { /* метки нет: стандартные значения */ }
-    try {
-      var sh = GameUI.CustomUIConfig().DotaHelper;
-      if (sh && sh.settings && sh.settings.accept) {
-        cfg.on = !!sh.settings.accept.on;
-        cfg.delay = Number(sh.settings.accept.delay) || 0;
+    var rec = readSaved();
+    if (rec && rec.s && rec.s.accept) {
+      var base = rec.base !== undefined ? parseKV(rec.base) : null;
+      var minifyChanged = !!base && ((given(kv.on) && kv.on !== base.accept) || (given(kv.delay) && kv.delay !== base.acceptdelay));
+      if (!minifyChanged) {
+        cfg.on = !!rec.s.accept.on;
+        cfg.delay = Number(rec.s.accept.delay) || 0;
         cfg.from = "меню мода";
       }
-    } catch (e) { /* общего хранилища нет */ }
+    }
     cfg.delay = Math.max(0, Math.min(30, cfg.delay));
     return cfg;
   }

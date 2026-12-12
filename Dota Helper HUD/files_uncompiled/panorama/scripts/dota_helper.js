@@ -1,6 +1,7 @@
 "use strict";
-// Dota Helper HUD v3: меню в стиле чит-меню на Delete, таймеры, оповещения, окна, которые
-// можно перетаскивать мышью, трейлы курсора, последнее место врагов на миникарте.
+// Dota Helper HUD v3.2: меню в стиле чит-меню, таймеры, оповещения, окна, которые можно
+// перетаскивать мышью, полоски над героями (ТП, Eul, BKB), трейлы курсора, последнее место
+// врагов на миникарте.
 //
 // Что скрипт НЕ делает: не нажимает клавиши, не отдаёт приказы, не читает память игры.
 // Про врагов он знает только то, что игра уже показала тебе на экране: пока враг в тумане,
@@ -8,31 +9,30 @@
 // последним, и считает секунды. Дополнительно он сверяет координаты с радиусом обзора
 // союзников и не записывает точку, которую союзники видеть не могли.
 
-var DH_VERSION = "3.1.0";
+var DH_VERSION = "3.2.0";
 
 // ===================== НАСТРОЙКИ ПО УМОЛЧАНИЮ =====================
 // В игре всё это меняется в меню: Insert, Ctrl+Alt (зажать) или кнопка «Меню» на экране.
 // Часть значений по умолчанию задаётся в Minify, в настройках мода (шестерёнка).
+// Тайминги событий здесь не настраиваются: они встроены (DH_TIMER_DEFS ниже).
 var DH_DEFAULTS = {
   menuKey: "INS",
   menuChord: true,             // Ctrl+Alt (зажать) тоже открывает меню
   sound: true,
   allMaps: false,              // таймеры и на нестандартных картах (кастомки)
-  timers: {                    // секунды игровых часов; interval 0 = один раз
-    bounty:    { on: true,  lead: 10, start: 0,    interval: 240, until: 0,    sound: true },
-    water:     { on: true,  lead: 10, start: 120,  interval: 120, until: 240,  sound: true },
-    power:     { on: true,  lead: 10, start: 360,  interval: 120, until: 0,    sound: true },
-    wisdom:    { on: true,  lead: 20, start: 420,  interval: 420, until: 0,    sound: true },
-    pull:      { on: true,  lead: 5,  start: 75,   interval: 30,  until: 720,  sound: true },
-    stack:     { on: true,  lead: 5,  start: 113,  interval: 60,  until: 1500, sound: true },
-    daynight:  { on: false, lead: 10, start: 300,  interval: 300, until: 0,    sound: true },
-    lotus:     { on: false, lead: 10, start: 180,  interval: 180, until: 0,    sound: true },
-    tormentor: { on: false, lead: 30, start: 1200, interval: 0,   until: 0,    sound: true }
+  runeLead: 10,                // за сколько секунд до руны показать карточку (меняется в Minify)
+  timers: {
+    bounty: { on: true, sound: true }, water: { on: true, sound: true }, power: { on: true, sound: true },
+    wisdom: { on: true, sound: true }, pull: { on: true, sound: true }, stack: { on: true, sound: true },
+    lotus: { on: false, sound: true }, daynight: { on: false, sound: true }, tormentor: { on: true, sound: true }
   },
-  roshan: { on: true, min: 480, max: 660, aegis: 300, tormentor: 600 },
+  roshan: { on: true },
+  world: {                     // полоски над героями
+    on: true, enemies: true, allies: true, self: false, tp: true, items: true, runes: true, size: 100
+  },
   fx: {
     trail: "ribbon", trailLen: 18, trailSize: 12, trailColor: "#5b8cff", trailRainbow: false, trailGlow: true,
-    ripples: true, edgeFlash: true, bigCountdown: true,
+    ripples: true, edgeFlash: true, bigCountdown: true, flashPower: 60,
     killFx: true, deathFx: true, levelFx: true
   },
   ui: {
@@ -54,19 +54,40 @@ var DH_DEFAULTS = {
   accept: { on: true, delay: 3 }
 };
 
+// Расписание событий по игровым часам, патч 7.42 (ноябрь 2026). Секунды; interval 0 — один раз.
+// lead — за сколько секунд показать карточку ("rune" — значение runeLead из настроек).
+// turbo — значения для режима Турбо, если они отличаются.
+//  · руны богатства: 0:00, дальше каждые 4 минуты (с 7.38);
+//  · водные руны: 2:00 и 4:00; силовые: с 6:00 каждые 2 минуты;
+//  · святилища мудрости (заменили руны мудрости в 7.38): каждые 7 минут;
+//  · лотосы: каждые 3 минуты; день и ночь меняются каждые 5 минут;
+//  · торментор: впервые в 15:00 (7.42, раньше 20:00), в Турбо в 7:30;
+//  · лагеря нейтралов обновляются каждую минуту: стак в x:53, отвод в x:15 и x:45.
 var DH_TIMER_DEFS = [
-  { id: "bounty", label: "Руны богатства", color: "#f5c542", kind: "rune" },
-  { id: "water", label: "Водяные руны", color: "#4fc3f7", kind: "rune" },
-  { id: "power", label: "Силовая руна", color: "#b388ff", kind: "rune" },
-  { id: "wisdom", label: "Руны мудрости", color: "#80cbc4", kind: "rune" },
-  { id: "pull", label: "Отвод", color: "#81c784", kind: "pull", zone: "safelane", panel: false,
-    hint: "только когда ты у своей лёгкой линии" },
-  { id: "stack", label: "Стак", color: "#ffb74d", kind: "pull", zone: "own_jungle", panel: false,
-    hint: "только когда ты в своём лесу" },
-  { id: "daynight", label: "Смена дня и ночи", color: "#90a4ae", kind: "soft" },
-  { id: "lotus", label: "Лотосы", color: "#f48fb1", kind: "soft", hint: "тайминг зависит от патча" },
-  { id: "tormentor", label: "Торментор (первый)", color: "#7986cb", kind: "soft", hint: "тайминг зависит от патча" }
+  { id: "bounty", label: "Руны богатства", color: "#f5c542", kind: "rune", start: 0, interval: 240, lead: "rune",
+    rule: "0:00, потом каждые 4 минуты" },
+  { id: "water", label: "Водные руны", color: "#4fc3f7", kind: "rune", start: 120, interval: 120, until: 240, lead: "rune",
+    rule: "2:00 и 4:00" },
+  { id: "power", label: "Силовые руны", color: "#b388ff", kind: "rune", start: 360, interval: 120, lead: "rune",
+    rule: "с 6:00 каждые 2 минуты" },
+  { id: "wisdom", label: "Святилища мудрости", color: "#80cbc4", kind: "rune", start: 420, interval: 420, lead: 20,
+    rule: "каждые 7 минут" },
+  { id: "pull", label: "Отвод", color: "#81c784", kind: "pull", zone: "safelane", panel: false, start: 75, interval: 30, until: 720, lead: 5,
+    rule: "x:15 и x:45 до 12:00", hint: "только когда ты у своей лёгкой линии" },
+  { id: "stack", label: "Стак", color: "#ffb74d", kind: "pull", zone: "own_jungle", panel: false, start: 113, interval: 60, until: 1500, lead: 5,
+    rule: "x:53 каждую минуту до 25:00", hint: "только когда ты в своём лесу" },
+  { id: "lotus", label: "Лотосы", color: "#f48fb1", kind: "soft", start: 180, interval: 180, lead: 10,
+    rule: "каждые 3 минуты, копятся до 6" },
+  { id: "daynight", label: "Смена дня и ночи", color: "#90a4ae", kind: "soft", start: 300, interval: 300, lead: 10,
+    rule: "каждые 5 минут" },
+  { id: "tormentor", label: "Торментор появится", color: "#7986cb", kind: "soft", start: 900, interval: 0, lead: 30,
+    turbo: { start: 450 }, rule: "15:00, в Турбо 7:30" }
 ];
+
+// Рошан и Торментор, патч 7.42. Рошан возрождается через 8–11 минут; каждое следующее убийство
+// уменьшает базовую часть на минуту, но не меньше 5 минут (то есть окно 5–8 минут). Аегис
+// исчезает через 5 минут. В Турбо время возрождения вдвое меньше.
+var DH_OBJECTIVES = { roshanBase: 480, roshanStep: 60, roshanMinBase: 300, roshanSpread: 180, aegis: 300, tormentorRespawn: 600 };
 // ===================================================================
 
 var DH = (function () {
@@ -182,16 +203,24 @@ var DH = (function () {
   }
 
   // ---------------- настройки ----------------
+  // Настройки из меню сохраняются сразу в три места, при загрузке берётся первое найденное:
+  //  1) $.persistentStorage — хранилище Panorama, переживает перезапуск Dota (если оно есть в игре);
+  //  2) GameUI.CustomUIConfig() — общий объект интерфейса, живёт, пока открыта Dota;
+  //  3) атрибут на корневой панели окна, в котором живёт HUD.
+  // Вместе с настройками запоминается текст настроек Minify. Если потом поменять что-то в Minify
+  // и пропатчить, изменённые там значения перекроют сохранённые, остальные останутся.
+  var STORE_KEY = "dota_helper_settings_v3";
   var ctx = $.GetContextPanel();
   var shared = getShared();
-  var minifyLoaded = false;
+  var minifyLoaded = false, minifyText = "";
+  var store = { from: "", where: "", dirty: false, savedAt: 0, writes: 0 };
   var S = loadSettings();
 
   function getShared() {
     try {
       var c = GameUI.CustomUIConfig();
       if (c) { if (!c.DotaHelper) c.DotaHelper = {}; return c.DotaHelper; }
-    } catch (e) { /* нет общего хранилища: настройки живут до конца матча */ }
+    } catch (e) { /* нет общего хранилища */ }
     return {};
   }
 
@@ -219,32 +248,108 @@ var DH = (function () {
   function numOr(v, d) { var n = parseFloat(v); return isFinite(n) ? n : d; }
   function inList(v, list) { return list.some(function (o) { return o[0] === v; }); }
 
-  // Значения по умолчанию из Minify: мод вставляет скрытую метку с текстом вида
-  // "trail=comet;runelead=10;lastseen=True;accept=True;acceptdelay=3;key=DEL".
-  function applyMinifyDefaults(s) {
-    var lbl = safe(function () { return ctx.FindChildTraverse("DotaHelperDefaults"); }, null);
-    if (!lbl || !lbl.text) return;
-    var kv = parseKV(lbl.text);
-    if (given(kv.trail) && inList(kv.trail, TRAILS)) s.fx.trail = kv.trail;
-    if (given(kv.runelead)) {
-      var lead = clamp(Math.round(numOr(kv.runelead, 10)), 0, 120);
-      ["bounty", "water", "power", "wisdom"].forEach(function (id) { s.timers[id].lead = lead; });
+  function isHudPanel(p) { return !!p && (p.paneltype === "DOTAHud" || p.id === "Hud"); }
+  function findHud() {
+    var p = ctx, top = ctx;
+    while (p) {
+      if (isHudPanel(p)) return p;
+      top = p;
+      p = safe(function () { return p.GetParent(); }, null);
     }
-    if (given(kv.lastseen)) s.enemies.lastSeen = truthy(kv.lastseen);
-    if (given(kv.accept)) s.accept.on = truthy(kv.accept);
-    if (given(kv.acceptdelay)) s.accept.delay = clamp(Math.round(numOr(kv.acceptdelay, 3)), 0, 30);
-    if (given(kv.key) && inList(kv.key.toUpperCase(), KEYS)) s.menuKey = kv.key.toUpperCase();
+    return top;
+  }
+  function topPanel() {
+    var p = ctx, top = ctx;
+    while (p) { top = p; p = safe(function () { return p.GetParent(); }, null); }
+    return top;
+  }
+
+  // Значения по умолчанию из Minify: мод вставляет в HUD скрытую метку с текстом вида
+  // "trail=comet;runelead=10;lastseen=True;accept=True;acceptdelay=3;key=INS;flash=60".
+  function readMinify() {
+    var h = findHud();
+    var l = safe(function () { return h.FindChildTraverse("DotaHelperDefaults"); }, null) ||
+      safe(function () { return ctx.FindChildTraverse("DotaHelperDefaults"); }, null);
+    if (!l || !l.text) return null;
+    return { text: String(l.text), kv: parseKV(l.text) };
+  }
+
+  // only: применить только ключи, которые отличаются от этого старого набора (Minify поменяли)
+  function applyMinify(s, mf, only) {
+    if (!mf) return;
+    var kv = mf.kv;
+    function use(k) { return given(kv[k]) && (!only || kv[k] !== only[k]); }
+    if (use("trail") && inList(kv.trail, TRAILS)) s.fx.trail = kv.trail;
+    if (use("runelead")) s.runeLead = clamp(Math.round(numOr(kv.runelead, 10)), 0, 120);
+    if (use("lastseen")) s.enemies.lastSeen = truthy(kv.lastseen);
+    if (use("accept")) s.accept.on = truthy(kv.accept);
+    if (use("acceptdelay")) s.accept.delay = clamp(Math.round(numOr(kv.acceptdelay, 3)), 0, 30);
+    if (use("key") && inList(kv.key.toUpperCase(), KEYS)) s.menuKey = kv.key.toUpperCase();
+    if (use("flash")) s.fx.flashPower = clamp(Math.round(numOr(kv.flash, 60)), 0, 100);
     minifyLoaded = true;
+  }
+
+  function pstore() {
+    try {
+      var p = $.persistentStorage;
+      return p && typeof p.getItem === "function" && typeof p.setItem === "function" ? p : null;
+    } catch (e) { return null; }
+  }
+
+  function readStored() {
+    var places = [
+      ["постоянное хранилище", function () { var p = pstore(); return p ? p.getItem(STORE_KEY) : null; }],
+      ["память Dota", function () { return shared.saved; }],
+      ["окно HUD", function () { return topPanel().GetAttributeString(STORE_KEY, ""); }]
+    ];
+    for (var i = 0; i < places.length; i++) {
+      var raw = safe(places[i][1], null);
+      if (!raw || typeof raw !== "string") continue;
+      var rec = safe(function () { return JSON.parse(raw); }, null);
+      if (rec && rec.s && typeof rec.s === "object") { rec.from = places[i][0]; return rec; }
+    }
+    return null;
+  }
+
+  function writeStored() {
+    var raw = JSON.stringify({ v: 3, base: minifyText, s: S });
+    var where = [];
+    var p = pstore();
+    if (p) { try { p.setItem(STORE_KEY, raw); where.push("постоянно"); } catch (e) { logErr("persistentStorage", e); } }
+    shared.saved = raw;
+    shared.settings = JSON.parse(raw).s;
+    if (safe(function () { topPanel().SetAttributeString(STORE_KEY, raw); return true; }, false)) where.push("окно");
+    store.where = where.indexOf("постоянно") >= 0 ? "постоянно" : "до перезапуска Dota";
+    store.dirty = false;
+    store.savedAt = wall();
+    store.writes++;
   }
 
   function loadSettings() {
     var s = clone(DH_DEFAULTS);
-    applyMinifyDefaults(s);
-    if (shared.settings) merge(s, shared.settings);
+    var mf = readMinify();
+    minifyText = mf ? mf.text : "";
+    applyMinify(s, mf);
+    var rec = readStored();
+    store.from = "";
+    if (rec) {
+      merge(s, rec.s);
+      store.from = rec.from;
+      if (mf && rec.base !== mf.text) applyMinify(s, mf, parseKV(rec.base || ""));
+    }
     return s;
   }
 
-  function save() { shared.settings = clone(S); }
+  // каждое изменение сразу попадает в общий объект, на диск пишем не чаще раза в секунду
+  function save() {
+    shared.settings = clone(S);
+    store.dirty = true;
+  }
+  function flushSave(force) { if (store.dirty && (force || wall() - store.savedAt > 1)) writeStored(); }
+  function storeText() {
+    if (!store.writes) return store.from ? "загружены: " + store.from : "по умолчанию";
+    return store.where === "постоянно" ? "сохраняются навсегда" : "сохраняются до перезапуска Dota";
+  }
 
   // ---------------- состояние ----------------
   var hud = null, root = null;
@@ -254,9 +359,12 @@ var DH = (function () {
   var oneshots = {};
   var prevClock = null;
   var bigShown = {};
-  var roshanKilledAt = null, roshanManual = false;
-  var M = { state: -1, clock: null, map: "", mapKind: "dota", spectator: false, team: 0, hero: -1,
-    paused: false, players: 0, bots: 0, lastClock: null, playersAt: -1, resets: 0, lastReset: "" };
+  var roshanKilledAt = null, roshanManual = false, roshanKills = 0, roshanWin = [0, 0];
+  var M = { state: -1, clock: null, map: "", mapKind: "dota", spectator: false, team: 0, hero: -1, lp: -1,
+    paused: false, players: 0, bots: 0, lastClock: null, playersAt: -1, resets: 0, lastReset: "",
+    mode: null, modeAt: -99, modeOverride: "auto", sawPick: false, preFirst: null, sig: "" };
+  var DIAG = { ticks: 0, last: "", lastAt: 0, count: 0 };
+  var heroCache = { tick: -1, v: -1 };
   var H = newHeroState();
   var E = {};                        // враги: ent -> запись
   var vis = { at: -1, src: [] };     // источники обзора союзников
@@ -282,14 +390,84 @@ var DH = (function () {
     if (name) { try { Game.EmitSound(name); } catch (e) { logErr("sound", e); } }
   }
 
-  function localPlayer() { return safe(function () { return Players.GetLocalPlayer(); }, -1); }
+  // Свой игрок и герой. Основной способ — Players.*, запасные — Game.GetLocalPlayerInfo() и
+  // портрет выбранного юнита: в разных режимах (демо героя, обычный матч, Турбо) игра заполняет
+  // эти данные в разное время, поэтому проверяем все.
+  function localPlayer() {
+    var id = safe(function () { return Players.GetLocalPlayer(); }, -1);
+    if (!(id >= 0)) id = safe(function () { return Game.GetLocalPlayerID(); }, -1);
+    if (!(id >= 0)) {
+      var info = safe(function () { return Game.GetLocalPlayerInfo(); }, null);
+      if (info && info.player_id >= 0) id = info.player_id;
+    }
+    return typeof id === "number" && id >= 0 ? id : -1;
+  }
+
+  function isEnt(e) { return typeof e === "number" && e > 0 && !!safe(function () { return Entities.IsValidEntity(e); }, false); }
 
   function myHero() {
+    if (heroCache.tick === DIAG.ticks) return heroCache.v;
+    heroCache.tick = DIAG.ticks;
+    heroCache.v = findMyHero();
+    return heroCache.v;
+  }
+  function findMyHero() {
     var pid = localPlayer();
     if (pid < 0) return -1;
     var ent = safe(function () { return Players.GetPlayerHeroEntityIndex(pid); }, -1);
-    return (ent > 0 && Entities.IsValidEntity(ent)) ? ent : -1;
+    if (isEnt(ent)) return ent;
+    var info = safe(function () { return Game.GetLocalPlayerInfo(); }, null);
+    ent = info ? info.player_selected_hero_entity_index : -1;
+    if (isEnt(ent)) return ent;
+    ent = safe(function () { return Players.GetLocalPlayerPortraitUnit(); }, -1);
+    if (isEnt(ent) && safe(function () { return Entities.IsRealHero(ent) && Entities.GetPlayerOwnerID(ent) === pid; }, false)) return ent;
+    return -1;
   }
+
+  // запасные способы — только если игра вообще не назвала команду (1 — это зрители, им верим)
+  function myTeam(lp, hero) {
+    function known(t) { return typeof t === "number" && t > 0; }
+    var t = lp >= 0 ? safe(function () { return Players.GetTeam(lp); }, 0) : 0;
+    if (!known(t)) {
+      var info = safe(function () { return Game.GetLocalPlayerInfo(); }, null);
+      if (info && known(info.player_team_id)) t = info.player_team_id;
+    }
+    if (!known(t) && hero > 0) t = safe(function () { return Entities.GetTeamNumber(hero); }, 0);
+    return known(t) ? t : 0;
+  }
+
+  // Режим матча: HUD получает класс DOTA_GAMEMODE_<режим> (Турбо — DOTA_GAMEMODE_TURBO).
+  var MODES = [["TURBO", "Турбо"], ["ALL_DRAFT", "All Pick"], ["AP", "All Pick"], ["SD", "Single Draft"],
+    ["RD", "Random Draft"], ["CM", "Captains Mode"], ["CD", "Captains Draft"], ["AR", "All Random"],
+    ["ABILITY_DRAFT", "Ability Draft"], ["ARDM", "All Random Deathmatch"], ["1V1MID", "1 на 1 мид"],
+    ["MO", "Mid Only"], ["LP", "Least Played"], ["BD", "Balanced Draft"], ["REVERSE_CM", "Reverse CM"],
+    ["TUTORIAL", "Обучение"], ["EVENT", "Ивент"], ["CUSTOM", "Кастомная игра"]];
+  function detectMode() {
+    var p = hud || findHud(), n = 0;
+    while (p && n < 16) {
+      for (var i = 0; i < MODES.length; i++) {
+        var cls = "DOTA_GAMEMODE_" + MODES[i][0];
+        if (safe(function () { return p.BHasClass(cls); }, false)) return { id: MODES[i][0], name: MODES[i][1] };
+      }
+      p = safe(function () { return p.GetParent(); }, null);
+      n++;
+    }
+    return null;
+  }
+
+  // Турбо: выбор в меню > класс HUD > длина подготовки (в Турбо часы стартуют с -1:00, в
+  // обычной игре с -1:30; годится, только если мод видел переход от выбора героев).
+  function turboInfo() {
+    if (M.modeOverride === "turbo") return { on: true, src: "вручную" };
+    if (M.modeOverride === "normal") return { on: false, src: "вручную" };
+    if (M.mode) return { on: M.mode.id === "TURBO", src: "класс HUD" };
+    if (M.sawPick && M.preFirst !== null) {
+      if (M.preFirst > -64 && M.preFirst < -50) return { on: true, src: "подготовка 1:00" };
+      if (M.preFirst <= -80) return { on: false, src: "подготовка 1:30" };
+    }
+    return { on: false, src: "не удалось" };
+  }
+  function isTurbo() { return turboInfo().on; }
 
   function zoneOk(zone) {
     if (M.spectator) return false;
@@ -316,22 +494,29 @@ var DH = (function () {
 
   function modeText() {
     if (safe(function () { return Game.IsInToolsMode(); }, false)) return "Workshop Tools";
-    if (M.spectator) return "Зритель или повтор";
     if (M.mapKind === "demo") return "Демо героя";
+    if (M.mode) return M.mode.name + (M.spectator ? " (зритель)" : "");
+    if (M.spectator) return "Зритель или повтор";
     if (M.mapKind === "custom") return "Кастомная карта";
+    if (isTurbo()) return "Турбо";
     if (M.players > 0 && M.bots > 0) return "Матч с ботами (" + M.bots + ")";
-    return "Обычная карта Dota";
+    return "Обычный матч";
   }
 
   function updateMatch() {
     var st = safe(function () { return Game.GetState(); }, -1);
+    if (typeof st !== "number") st = -1;
     var lp = localPlayer();
-    var team = lp >= 0 ? safe(function () { return Players.GetTeam(lp); }, 0) : 0;
     var hero = myHero();
+    var team = myTeam(lp, hero);
     var mi = safe(function () { return Game.GetMapInfo(); }, null);
     var map = mi ? (mi.map_display_name || mi.map_name || "") : "";
-    var clock = (st === ST_PRE_GAME || st === ST_IN_PROGRESS)
-      ? safe(function () { return Game.GetDOTATime(false, true); }, null) : null;
+    var raw = safe(function () { return Game.GetDOTATime(false, true); }, null);
+    if (typeof raw !== "number" || !isFinite(raw)) raw = null;
+    // часы идут на подготовке и в игре; если стадия неизвестна, верим самим часам
+    var running = st === ST_PRE_GAME || st === ST_IN_PROGRESS ||
+      ((st < 0 || st === 9 || st > 12) && raw !== null && raw !== 0);
+    var clock = running ? raw : null;
 
     var reason = null;
     if (M.state >= ST_PRE_GAME && M.state <= ST_POST_GAME && st >= 1 && st < ST_PRE_GAME) reason = "новое лобби";
@@ -340,19 +525,25 @@ var DH = (function () {
     else if (M.map && map && map !== M.map) reason = "другая карта";
     if (reason) resetMatch(reason);
 
+    if (st >= 2 && st < ST_PRE_GAME) M.sawPick = true;
+    if (st === ST_PRE_GAME && clock !== null && M.preFirst === null && M.sawPick) M.preFirst = clock;
     M.state = st;
     M.clock = clock;
     M.team = team;
+    M.lp = lp;
     if (hero > 0) M.hero = hero;
     M.map = map || M.map;
     M.mapKind = mapKindOf(M.map);
-    var spect = lp < 0 || safe(function () { return Players.IsSpectator(lp); }, false) || (team !== 2 && team !== 3);
+    // HUD знает режим обычной Dota: значит, и карта обычная, как бы она ни называлась
+    if (M.mapKind === "custom" && M.mode && M.mode.id !== "CUSTOM" && M.mode.id !== "EVENT") M.mapKind = "dota";
+    var spect = (team !== 2 && team !== 3) || !!safe(function () { return lp >= 0 && Players.IsSpectator(lp); }, false);
     if (spect !== M.spectator) clearEnemies();   // сменилась сторона: старые записи врагов не годятся
     M.spectator = spect;
     M.paused = safe(function () { return Game.IsGamePaused(); }, false);
     if (clock !== null) M.lastClock = clock;
 
     var now = wall();
+    if (now - M.modeAt > 2) { M.modeAt = now; M.mode = detectMode(); }
     if (now - M.playersAt > 2) {
       M.playersAt = now;
       var ids = safe(function () { return Game.GetAllPlayerIDs(); }, []) || [];
@@ -366,6 +557,15 @@ var DH = (function () {
       M.players = pl;
       M.bots = bots;
     }
+
+    // в консоль: что мод понял о матче (только когда что-то поменялось)
+    var unit = hero > 0 ? safe(function () { return Entities.GetUnitName(hero); }, "?") : "нет";
+    var sig = st + "|" + lp + "|" + team + "|" + unit + "|" + (M.mode ? M.mode.id : "") + "|" + (clock === null ? "-" : "+");
+    if (sig !== M.sig) {
+      M.sig = sig;
+      $.Msg("[DotaHelper] матч: " + (STAGES[st] || ("стадия " + st)) + " · игрок " + lp + " · команда " + team +
+        " · герой " + unit + " · режим " + modeText() + " · часы " + (clock === null ? "стоят" : fmt(clock)) + " · карта " + (map || "?"));
+    }
   }
 
   function resetMatch(reason) {
@@ -377,12 +577,17 @@ var DH = (function () {
     oneshots = {};
     roshanKilledAt = null;
     roshanManual = false;
+    roshanKills = 0;
+    roshanWin = [0, 0];
     prevClock = null;
     bigShown = {};
     clearEnemies();
     H = newHeroState();
     M.lastClock = null;
     M.hero = -1;
+    M.modeOverride = "auto";
+    M.preFirst = null;
+    if (reason !== "новое лобби") M.sawPick = false;
     boundsTries = 0;
     boundsAt = -999;
   }
@@ -486,16 +691,6 @@ var DH = (function () {
     return b;
   }
 
-  function findHud() {
-    var p = ctx, top = ctx;
-    while (p) {
-      if (p.id === "Hud") return p;
-      top = p;
-      p = p.GetParent();
-    }
-    return top;
-  }
-
   // ---------------- элементы на экране ----------------
   // Каждый элемент лежит во внешней панели с position (её двигаем мышью), внутри панель
   // с ui-scale (размер). Позиция хранится в долях экрана, поэтому переживает смену разрешения.
@@ -583,6 +778,10 @@ var DH = (function () {
     paint = [];
     sink = paint;
     L.el = {};
+    // после перестройки старые панели недействительны: пулы начинаем заново
+    calib = [];
+    FX.dots = []; FX.segs = []; FX.parts = []; FX.rings = []; FX.ring = null; FX.pts = []; FX.chain = []; FX.spring = null; FX.mode = "";
+    for (var k in E) E[k].mk = null;
 
     root = mk("Panel", hud, "DotaHelperRoot", { width: "100%", height: "100%", zIndex: "50" });
     root.hittestchildren = true;
@@ -601,6 +800,11 @@ var DH = (function () {
       e.dhDir = d.dir;
       return e;
     });
+
+    L.world = mk("Panel", root, "DotaHelperWorld", { width: "100%", height: "100%" });
+    L.world.hittest = false;
+    L.world.hittestchildren = false;
+    WB.pool = [];
 
     L.mm = mk("Panel", root, "DotaHelperMinimap", { width: "10px", height: "10px" });
     L.mm.hittestchildren = false;
@@ -864,47 +1068,72 @@ var DH = (function () {
   }
 
   // ---------------- Рошан, Торментор ----------------
+  // Окно возрождения Рошана после kill-го убийства в матче (с 1), в секундах после смерти.
+  function roshanWindow(kill) {
+    var O = DH_OBJECTIVES;
+    var base = Math.max(O.roshanMinBase, O.roshanBase - (Math.max(1, kill) - 1) * O.roshanStep);
+    var w = [base, base + O.roshanSpread];
+    return isTurbo() ? [w[0] / 2, w[1] / 2] : w;
+  }
+  function tormentorRespawn() { return DH_OBJECTIVES.tormentorRespawn / (isTurbo() ? 2 : 1); }
+  function minutes(sec) { var m = sec / 60; return (Math.round(m * 10) / 10).toString().replace(".", ","); }
+
   function roshanKilled(t, manual) {
     if (t === null || t === undefined || !S.roshan.on) return;
-    // Рошан ещё точно мёртв: повторная отметка не нужна. Исключение: событие от игры
-    // заменяет ручную отметку (она могла быть неточной).
-    if (roshanKilledAt !== null && t - roshanKilledAt < S.roshan.min && (manual || !roshanManual)) {
+    // Рошан ещё точно мёртв: это та же смерть. Повторная ручная отметка не нужна, а событие от
+    // игры заменяет ручную отметку (она могла быть неточной).
+    var same = roshanKilledAt !== null && t - roshanKilledAt < roshanWin[0];
+    if (same && (manual || !roshanManual)) {
       if (manual) note("roshan_dup@" + Math.round(t), "Рошан уже отмечен", "убит в " + fmt(roshanKilledAt), "#9e9e9e", 2, "");
       return;
     }
+    if (!same) roshanKills++;
     roshanKilledAt = t;
     roshanManual = !!manual;
-    var lo = t + S.roshan.min, hi = t + S.roshan.max;
-    oneshots.roshan_min = { id: "roshan_min", label: "Рошан может ожить", at: [lo], lead: 60, period: S.roshan.min, color: "#ef5350", sound: "roshan", flash: true, sub: "окно " + fmt(lo) + " – " + fmt(hi) };
+    roshanWin = roshanWindow(roshanKills);
+    var lo = t + roshanWin[0], hi = t + roshanWin[1], aegis = DH_OBJECTIVES.aegis;
+    oneshots.roshan_min = { id: "roshan_min", label: "Рошан может ожить", at: [lo], lead: 60, period: roshanWin[0], color: "#ef5350", sound: "roshan", flash: true, sub: "окно " + fmt(lo) + " – " + fmt(hi) };
     oneshots.roshan_max = { id: "roshan_max", label: "Рошан точно жив", at: [hi], lead: 0.01, color: "#ef5350", sound: "roshan", panel: false };
-    oneshots.aegis = { id: "aegis", label: "Аегис исчезнет", at: [t + S.roshan.aegis], lead: 30, period: S.roshan.aegis, color: "#ffd54f", sound: "soft" };
-    note("roshan@" + Math.round(t), "Рошан убит" + (manual ? " (вручную)" : ""), "возрождение " + fmt(lo) + " – " + fmt(hi), "#ef5350", 6, "roshan");
+    oneshots.aegis = { id: "aegis", label: "Аегис исчезнет", at: [t + aegis], lead: 30, period: aegis, color: "#ffd54f", sound: "soft" };
+    note("roshan@" + Math.round(t), "Рошан убит" + (roshanKills > 1 ? " (" + roshanKills + "-й раз)" : "") + (manual ? ", вручную" : ""),
+      "возрождение " + fmt(lo) + " – " + fmt(hi), "#ef5350", 6, "roshan");
   }
 
   function roshanReset() {
     roshanKilledAt = null;
+    roshanWin = [0, 0];
     delete oneshots.roshan_min; delete oneshots.roshan_max; delete oneshots.aegis;
   }
 
   function tormentorKilled(t) {
     if (t === null || t === undefined) return;
-    var back = t + S.roshan.tormentor;
+    var period = tormentorRespawn(), back = t + period;
     var key = "tormentor_back_" + Math.round(t);
-    oneshots[key] = { id: key, label: "Торментор возродится", at: [back], lead: 30, period: S.roshan.tormentor, color: "#7986cb", sound: "soft" };
-    note("tormentor@" + Math.round(t), "Торментор убит", "вернётся в " + fmt(back), "#7986cb", 5);
+    oneshots[key] = { id: key, label: "Торментор возродится", at: [back], lead: 30, period: period, color: "#7986cb", sound: "soft" };
+    note("tormentor_kill@" + Math.round(t), "Торментор убит", "вернётся в " + fmt(back), "#7986cb", 5);
   }
 
   // ---------------- таймеры ----------------
+  function schedule(d) {
+    var r = { start: d.start, interval: d.interval || 0, until: d.until || 0, lead: d.lead };
+    if (d.turbo && isTurbo()) for (var k in d.turbo) r[k] = d.turbo[k];
+    if (r.lead === "rune") r.lead = S.runeLead;
+    return r;
+  }
+  function ruleText(d) { return d.rule + (d.turbo && isTurbo() ? " (сейчас Турбо)" : ""); }
+
   function timerRules() {
     var out = [];
     if (timersActive()) {
       DH_TIMER_DEFS.forEach(function (d) {
         var t = S.timers[d.id];
         if (!t || !t.on) return;
+        var sc = schedule(d), rune = d.kind === "rune" && d.id !== "wisdom";
         var r = { id: d.id, label: d.label, color: d.color, kind: d.kind, zone: d.zone, panel: d.panel,
-          lead: t.lead, sound: t.sound ? d.kind : "", flash: d.kind === "rune", big: d.kind === "rune" };
-        if (t.interval > 0) { r.start = t.start; r.interval = t.interval; if (t.until) r.until = t.until; }
-        else r.at = [t.start];
+          lead: sc.lead, sound: t.sound ? (d.kind === "pull" ? "pull" : d.kind === "rune" ? "rune" : "soft") : "",
+          flash: d.kind === "rune", big: rune };
+        if (sc.interval > 0) { r.start = sc.start; r.interval = sc.interval; if (sc.until) r.until = sc.until; }
+        else r.at = [sc.start];
         if (d.id === "daynight") r.subFn = function (at) { return Math.round(at / 300) % 2 === 1 ? "наступает ночь" : "наступает день"; };
         out.push(r);
       });
@@ -1169,6 +1398,115 @@ var DH = (function () {
     }
   }
 
+  // ---------------- полоски над героями ----------------
+  // Раз в 0.1 с читаем баффы видимых героев (то же, что игра показывает в их панели эффектов),
+  // каждый кадр переводим позицию героя из мира в экран (Game.WorldToScreenX/Y) и ставим
+  // полоску над полоской здоровья. Враги в тумане не показываются.
+  // модификатор -> [подпись, цвет, группа в настройках]
+  var WMODS = {
+    modifier_teleporting: ["ТП", "#4fc3f7", "tp"],
+    modifier_eul_cyclone: ["Eul", "#80deea", "items"],
+    modifier_wind_waker: ["Wind Waker", "#80deea", "items"],
+    modifier_black_king_bar_immune: ["BKB", "#ffd54f", "items"],
+    modifier_item_aeon_disk_buff: ["Aeon Disk", "#ffab91", "items"],
+    modifier_ghost_state: ["Ghost", "#b2dfdb", "items"],
+    modifier_item_ethereal_blade_ethereal: ["Eblade", "#b2dfdb", "items"],
+    modifier_sheepstick_debuff: ["Hex", "#ce93d8", "items"],
+    modifier_item_lotus_orb_active: ["Lotus Orb", "#f48fb1", "items"],
+    modifier_item_blade_mail_reflect: ["Blade Mail", "#ef9a9a", "items"],
+    modifier_item_satanic_unholy: ["Satanic", "#e57373", "items"],
+    modifier_item_glimmer_cape_fade: ["Glimmer", "#b39ddb", "items"],
+    modifier_item_nullifier_mute: ["Nullifier", "#9fa8da", "items"],
+    modifier_orchid_malevolence_debuff: ["Orchid", "#ce93d8", "items"],
+    modifier_bloodthorn_debuff: ["Bloodthorn", "#ef5350", "items"],
+    modifier_item_mask_of_madness_berserk: ["MoM", "#ff8a65", "items"],
+    modifier_smoke_of_deceit: ["Smoke", "#90a4ae", "items"],
+    modifier_rune_doubledamage: ["Двойной урон", "#40c4ff", "runes"],
+    modifier_rune_haste: ["Скорость", "#ff5252", "runes"],
+    modifier_rune_invis: ["Невидимость", "#b388ff", "runes"],
+    modifier_rune_arcane: ["Волшебство", "#ea80fc", "runes"],
+    modifier_rune_regen: ["Регенерация", "#69f0ae", "runes"],
+    modifier_rune_shield: ["Щит", "#ffd740", "runes"]
+  };
+  var WB = { list: [], pool: [], shown: 0 };
+  var WB_W = 116;
+
+  function scanWorld(clock) {
+    WB.list = [];
+    if (!S.world.on || clock === null) return;
+    var me = myHero(), now = wall();
+    (safe(function () { return Entities.GetAllHeroEntities(); }, []) || []).forEach(function (e) {
+      try {
+        if (!isEnt(e) || !Entities.IsAlive(e)) return;
+        var enemy = !!Entities.IsEnemy(e);
+        if (e === me) { if (!S.world.self) return; }
+        else if (enemy ? (!S.world.enemies || M.spectator) : !S.world.allies) return;
+        if (enemy) { var r = E[e]; if (!r || !r.seen) return; }   // враг в тумане или ещё не проверен
+        else if (e !== me && safe(function () { return Entities.IsIllusion(e); }, false)) return;
+        var n = Math.min(64, safe(function () { return Entities.GetNumBuffs(e); }, 0) || 0), k = 0;
+        for (var i = 0; i < n; i++) {
+          var b = Entities.GetBuff(e, i);
+          if (b === undefined || b === null || b < 0) continue;
+          var def = WMODS[Buffs.GetName(e, b)];
+          if (!def || !S.world[def[2]]) continue;
+          var dur = Buffs.GetDuration(e, b), rem = Buffs.GetRemainingTime(e, b);
+          if (!(dur > 0) || !(rem > 0)) continue;
+          WB.list.push({ ent: e, idx: k++, name: def[0], color: def[1], dur: dur, rem: rem, at: now, enemy: enemy });
+        }
+      } catch (err) { logErr("полоски", err); }
+    });
+  }
+
+  function wbPanel(i) {
+    while (WB.pool.length <= i) {
+      var o = mk("Panel", L.world, "", { width: "fit-children", height: "fit-children", opacity: "0" });
+      var inner = mk("Panel", o, "", { width: WB_W + "px", flowChildren: "down" });
+      var top = mk("Panel", inner, "", { width: "100%", flowChildren: "right" });
+      var sh = "0px 0px 3px 3.0 #000000";
+      var name = lbl(top, "", { fontSize: "13px", fontWeight: "bold", color: "#ffffff", textShadow: sh });
+      spacer(top);
+      var secs = lbl(top, "", { fontSize: "13px", fontWeight: "bold", color: "#ffffff", textShadow: sh });
+      var track = mk("Panel", inner, "", { width: "100%", height: "6px", backgroundColor: "#000000c0", borderRadius: "3px",
+        border: "1px solid #000000", marginTop: "1px" });
+      var fill = mk("Panel", track, "", { width: "100%", height: "100%", borderRadius: "2px" });
+      WB.pool.push({ o: o, inner: inner, name: name, secs: secs, fill: fill, on: false });
+    }
+    return WB.pool[i];
+  }
+
+  function worldStep(now) {
+    var used = 0;
+    if (S.world.on && WB.list.length && M.clock !== null && L.world) {
+      var k = clamp(S.world.size, 40, 200) / 100, w = WB_W * k, rs = rootSize();
+      WB.list.forEach(function (b) {
+        var rem = b.rem - (now - b.at);
+        if (rem <= 0 || !isEnt(b.ent)) return;
+        var p = safe(function () { return Entities.GetAbsOrigin(b.ent); }, null);
+        if (!p) return;
+        var z = p[2] + (safe(function () { return Entities.GetHealthBarOffset(b.ent); }, 0) || 200);
+        var sx = safe(function () { return Game.WorldToScreenX(p[0], p[1], z); }, -1);
+        var sy = safe(function () { return Game.WorldToScreenY(p[0], p[1], z); }, -1);
+        if (!(sx >= 0) || !(sy >= 0)) return;
+        var loc = toLocal(sx, sy);
+        var x = loc[0] - w / 2, y = loc[1] - (44 + b.idx * 24) * k;
+        if (x < -w || x > rs[0] || y < -30 || y > rs[1]) return;
+        var q = wbPanel(used++);
+        q.on = true;
+        ss(q.o, "position", x.toFixed(1) + "px " + y.toFixed(1) + "px 0px");
+        ss(q.o, "opacity", "1");
+        ss(q.inner, "uiScale", Math.round(k * 100) + "%");
+        txt(q.name, b.name);
+        txt(q.secs, rem < 10 ? rem.toFixed(1) : String(Math.ceil(rem)));
+        ss(q.name, "color", b.enemy ? "#ffb3ad" : "#ffffff");
+        ss(q.fill, "width", (clamp(rem / b.dur, 0, 1) * 100).toFixed(1) + "%");
+        ss(q.fill, "backgroundColor", b.color);
+        ss(q.fill, "boxShadow", b.color + " 0px 0px 6px 0px");
+      });
+    }
+    for (var i = used; i < WB.pool.length; i++) if (WB.pool[i].on) { WB.pool[i].on = false; ss(WB.pool[i].o, "opacity", "0"); }
+    WB.shown = used;
+  }
+
   // ---------------- миникарта ----------------
   function updateGeometry() {
     var pos = safe(function () { return root.GetPositionWithinWindow(); }, null);
@@ -1424,8 +1762,9 @@ var DH = (function () {
       var v = f.p * (1 - k);
       if (v > a) { a = v; best = f; }
     }
-    if (best) { setEdges(best.c, a); return; }
-    if (H.lowHp > 0) { setEdges("#ff1744", 0.45 + 0.4 * (0.5 + 0.5 * Math.sin(now * 6))); return; }
+    var k = clamp(S.fx.flashPower, 0, 100) / 100;   // яркость вспышек из настроек
+    if (best && k > 0) { setEdges(best.c, a * k); return; }
+    if (H.lowHp > 0 && k > 0) { setEdges("#ff1744", (0.45 + 0.4 * (0.5 + 0.5 * Math.sin(now * 6))) * k); return; }
     setEdges("#000000", 0);
   }
 
@@ -1744,14 +2083,11 @@ var DH = (function () {
     var dt = FX.last ? Math.min(0.1, now - FX.last) : 0.016;
     FX.last = now;
     var cur = cursor();
-    chordStep(now);
-    inputStep(now, cur);
-    if (edit.on) editStep();
-    trailStep(now, dt, cur);
-    partStep(dt);
-    ripplesStep(now, cur);
-    centerStep(now);
-    edgeStep(now);
+    // каждая часть в своём try: ошибка в трейле не должна ломать меню или полоски
+    try { chordStep(now); inputStep(now, cur); if (edit.on) editStep(); } catch (e) { logErr("мышь и клавиши", e); }
+    try { trailStep(now, dt, cur); partStep(dt); ripplesStep(now, cur); } catch (e) { logErr("трейл", e); }
+    try { centerStep(now); edgeStep(now); } catch (e) { logErr("вспышки", e); }
+    try { worldStep(now); } catch (e) { logErr("полоски", e); }
   }
 
   // ---------------- мышь: перетаскивание ----------------
@@ -1952,17 +2288,17 @@ var DH = (function () {
   // ---------------- меню ----------------
   var MENU_W = 920, MENU_H = 640;
   var NAV = [
-    ["ОСНОВНОЕ", [["home", "Главная", "Статус матча, быстрые переключатели и пресеты"]]],
-    ["ИГРА", [["timers", "Таймеры", "Руны, отводы, стаки и другие события по игровым часам"],
-      ["roshan", "Рошан", "Рошан, Аегис и Торментор"],
+    ["ОСНОВНОЕ", [["home", "Главная", "Что мод понимает о матче, пресеты, состояние мода"]]],
+    ["ИГРА", [["timers", "Таймеры", "Руны, святилища, отводы и стаки: тайминги встроены, патч 7.42"],
+      ["roshan", "Рошан", "Рошан, Аегис и Торментор по правилам 7.42, режим Турбо"],
+      ["world", "Над героями", "Полоски над героями: ТП, Eul, BKB и другие эффекты"],
       ["enemies", "Враги", "Последнее место врагов на миникарте"],
       ["hero", "Герой", "Подсказки про твоего героя"]]],
     ["ВИЗУАЛ", [["interface", "Интерфейс", "Цвет, прозрачность, размер и расположение окон"],
-      ["alerts", "Оповещения", "Карточки с отсчётом и эффекты на экране"],
+      ["alerts", "Оповещения", "Карточки с отсчётом, вспышки и звуки"],
       ["cursor", "Курсор", "Трейл за мышью и круги при клике"]]],
-    ["ПРОЧЕЕ", [["match", "Матч", "Что скрипт понимает об игре прямо сейчас"],
-      ["accept", "Авто-принятие", "Автоматически принимать найденную игру"],
-      ["config", "Конфиг", "Клавиша меню, пресеты, сброс, о моде"]]]
+    ["ПРОЧЕЕ", [["accept", "Авто-принятие", "Автоматически принимать найденную игру"],
+      ["config", "Конфиг", "Клавиша меню, сохранение настроек, сброс, о моде"]]]
   ];
 
   function tabInfo(id) {
@@ -2107,6 +2443,7 @@ var DH = (function () {
   function closeMenu() {
     menu.open = false;
     menu.live = [];
+    flushSave(true);
     closePop();
     if (drag && drag.kind !== "el") drag = null;
     if (menu.win && menu.win.IsValid()) menu.win.style.visibility = "collapse";
@@ -2196,7 +2533,8 @@ var DH = (function () {
   function kv(g, key, fn) {
     var r = mk("Panel", g, "", { width: "100%", flowChildren: "right", padding: "5px 0px" });
     lbl(r, key, { fontSize: "13px", color: T.sub, width: "fill-parent-flow(1.0)", verticalAlign: "center" });
-    var v = lbl(r, "", { fontSize: "13px", fontWeight: "bold", color: T.text, verticalAlign: "center", textAlign: "right" });
+    var v = lbl(r, "", { fontSize: "13px", fontWeight: "bold", color: T.text, verticalAlign: "center", textAlign: "right",
+      maxWidth: "64%", marginLeft: "10px" });
     var f = function () { txt(v, String(fn())); };
     f();
     menu.live.push(f);
@@ -2431,11 +2769,13 @@ var DH = (function () {
     if (id === "min") {
       ["pull", "stack", "daynight", "lotus", "tormentor"].forEach(function (k) { s.timers[k].on = false; });
       s.fx.trail = "off"; s.fx.ripples = false; s.fx.killFx = false; s.fx.deathFx = false; s.fx.levelFx = false;
+      s.world.on = false;
       s.hero.ult = false; s.hero.items = false; s.hero.midas = false; s.hero.skillPoints = false; s.hero.lhGoal = 0;
       keep.ui.watermark = false;
     } else if (id === "all") {
       for (var k in s.timers) s.timers[k].on = true;
       s.fx.trail = "rainbow"; s.fx.trailGlow = true; s.enemies.mia = true;
+      s.world.on = true; s.world.self = true;
       keep.ui.watermark = true; keep.ui.timers = true; keep.ui.toasts = true;
     }
     s.menuKey = keep.menuKey; s.ui = keep.ui; s.map = keep.map; s.accept = keep.accept;
@@ -2444,6 +2784,7 @@ var DH = (function () {
   }
   function presetGroup(col) {
     var g = group(col, "Пресеты");
+    para(g, "Пресет меняет таймеры, эффекты и подсказки. Клавиша меню, тема, расположение окон и авто-принятие остаются как есть.");
     PRESETS.forEach(function (p) {
       var r = row(g, p[1], p[2]);
       lbl(r.title.GetParent(), p[2], { fontSize: "11px", color: T.dim, marginTop: "1px", width: "100%" });
@@ -2457,74 +2798,116 @@ var DH = (function () {
   function sec(v) { return v + " с"; }
   function pct(v) { return v + "%"; }
   function px(v) { return v + " px"; }
-  function anyOn(ids) { return ids.some(function (k) { return S.timers[k].on; }); }
-  function setAll(ids, v) { ids.forEach(function (k) { S.timers[k].on = v; }); }
-  var RUNES = ["bounty", "water", "power", "wisdom"];
+  function liveText(g, fn) {
+    var l = lbl(g, "", { fontSize: "12px", color: T.sub, width: "100%", marginTop: "3px", marginBottom: "6px" });
+    var f = function () { var t = String(fn() || ""); txt(l, t); ss(l, "visibility", t ? "visible" : "collapse"); };
+    f();
+    menu.live.push(f);
+    return l;
+  }
 
   // ---------------- вкладки ----------------
   function tabHome(a, b) {
-    var g = group(a, "Статус");
+    var g = group(a, "Матч");
     kv(g, "Стадия", function () { return (STAGES[M.state] || ("код " + M.state)) + (M.paused ? " · пауза" : ""); });
     kv(g, "Игровое время", function () { return M.clock === null ? "ещё не идёт" : fmt(M.clock); });
     kv(g, "Режим", modeText);
-    kv(g, "Сторона", function () { return M.team === 2 ? "Свет" : M.team === 3 ? "Тьма" : "зритель"; });
-    kv(g, "Таймеры", function () { return timersActive() ? "работают" : "выключены на этой карте"; });
-
-    var q = group(a, "Быстрые переключатели");
-    swF(q, "Таймеры рун", function () { return anyOn(RUNES); }, function (v) { setAll(RUNES, v); }, "Все руны разом: богатства, водяные, силовая, мудрости");
-    swF(q, "Отводы и стаки", function () { return anyOn(["pull", "stack"]); }, function (v) { setAll(["pull", "stack"], v); }, "Подсказки про отвод крипов и стак лагеря");
-    sw(q, "Таймер Рошана", "roshan.on", "Окно возрождения Рошана и Аегис");
-    sw(q, "Враги на миникарте", "enemies.lastSeen", "Серая иконка там, где ты последний раз видел врага");
-    sw(q, "Оповещения", "ui.toasts", "Карточки с обратным отсчётом");
-    sw(q, "Звуки", "sound", "Все звуки мода");
-    sw(q, "Авто-принятие матча", "accept.on", "Само нажимает «Принять», когда игра найдена");
+    kv(g, "Время суток", function () { return safe(function () { return Game.IsDayTime(); }, true) ? "день" : "ночь"; });
+    kv(g, "Карта", function () { return M.map || "?"; });
+    kv(g, "Игроков в командах", function () { return M.players + (M.bots ? " (ботов " + M.bots + ")" : ""); });
+    kv(g, "Таймеры", function () { return timersActive() ? "работают" : "выключены (нестандартная карта)"; });
+    var p = group(a, "Ты");
+    kv(p, "Сторона", function () { return M.team === 2 ? "Свет (Radiant)" : M.team === 3 ? "Тьма (Dire)" : "нет (зритель)"; });
+    kv(p, "Герой", function () { var h = myHero(); return h < 0 ? "ещё не выбран" : heroDisplayName(Entities.GetUnitName(h)); });
+    var lp = function () { return localPlayer(); };
+    kv(p, "Уровень", function () { return safe(function () { return Players.GetLevel(lp()); }, "?"); });
+    kv(p, "K / D / A", function () { return safe(function () { return Players.GetKills(lp()) + " / " + Players.GetDeaths(lp()) + " / " + Players.GetAssists(lp()); }, "?"); });
+    kv(p, "Ластхиты / денаи", function () { return safe(function () { return Players.GetLastHits(lp()) + " / " + Players.GetDenies(lp()); }, "?"); });
+    kv(p, "GPM / XPM", function () {
+      return safe(function () { return Math.round(Players.GetGoldPerMin(lp())) + " / " + Math.round(Players.GetXPPerMin(lp())); }, "?");
+    });
 
     presetGroup(b);
-    var l = group(b, "Расположение");
-    para(l, "Окна таймеров, оповещения, водяной знак и отсчёт можно перетащить мышью куда угодно.");
-    bt(l, [["Переместить элементы", function () { setEdit(true, true); }, "accent", "DotaHelperEditBtn"],
-      ["Сбросить", resetPositions, "ghost"]]);
-    var h = group(b, "Подсказка");
-    para(h, "Меню открывается клавишей " + keyName(S.menuKey) + (S.menuChord ? ", зажатыми Ctrl+Alt" : "") +
-      ", кнопкой «Меню» на экране или кликом по заголовку окна таймеров. Клавишу можно сменить в разделе «Конфиг».");
+    var s2 = group(b, "Состояние мода");
+    kv(s2, "Работает из", function () { return HOST === "hud" ? "HUD (основной)" : "магазина (запасной)"; });
+    kv(s2, "Настройки", storeText);
+    kv(s2, "Номер игрока", function () { return M.lp >= 0 ? String(M.lp) : "не найден"; });
+    kv(s2, "Ошибки", function () { return DIAG.count ? DIAG.count + ", последняя " + fmtAgo(wall() - DIAG.lastAt) + " назад" : "нет"; });
+    liveText(s2, function () { return DIAG.last; });
+    kv(s2, "Сбросов состояния", function () { return M.resets + (M.lastReset ? " (" + M.lastReset + ")" : ""); });
+    bt(s2, [["Сбросить состояние матча", function () { resetMatch("вручную"); }, "danger"]]);
+    para(s2, "Если мод не видит матч или героя: открой консоль Dota и пришли строки, которые начинаются с [DotaHelper]. Мод пишет туда, что понял о матче.");
   }
 
   function tabTimers(a, b) {
-    DH_TIMER_DEFS.forEach(function (d, i) {
-      var t = S.timers[d.id], p = "timers." + d.id;
+    var list = DH_TIMER_DEFS.filter(function (d) { return d.id !== "tormentor"; });   // Торментор — во вкладке «Рошан»
+    list.forEach(function (d, i) {
+      var p = "timers." + d.id;
       var g = group(i % 2 ? b : a, d.label, { color: d.color, path: p + ".on" });
+      kv(g, "Когда", function () { return ruleText(d); });
+      kv(g, "Следующий раз", function () {
+        if (M.clock === null) return "когда начнётся игра";
+        var t = nextOccurrence(schedule(d).interval > 0 ? schedule(d) : { at: [schedule(d).start] }, M.clock);
+        return t === null ? "больше не будет" : fmt(t);
+      });
       if (d.hint) para(g, "Подсказка показывается " + d.hint + ".");
       sw(g, "Звук", p + ".sound", "Звук, когда появляется карточка и в момент события");
-      sl(g, "Предупредить за", p + ".lead", 0, 60, 1, sec, "За сколько секунд до события показать карточку");
-      sl(g, t.interval > 0 ? "Первый раз" : "Время", p + ".start", 0, 1800, 15, fmt, "Время на игровых часах, когда событие случится впервые");
-      if (t.interval > 0) sl(g, "Повтор каждые", p + ".interval", 15, 1800, 15, fmt, "Как часто событие повторяется");
     });
-    var g = group(DH_TIMER_DEFS.length % 2 ? b : a, "Общее");
-    sw(g, "Звуки мода", "sound", "Все звуки Dota Helper разом");
+    var g = group(list.length % 2 ? b : a, "Общее");
+    para(g, "Тайминги встроены и сверены с патчем 7.42. Настраивать их не нужно. О рунах мод предупреждает за " +
+      S.runeLead + " с, это значение меняется в Minify (шестерёнка у мода).");
     sw(g, "Таймеры на любых картах", "allMaps", "На кастомных картах таймеры по умолчанию выключены: там свои правила");
-    sw(g, "Отсчёт 3-2-1 перед руной", "fx.bigCountdown", "Большие цифры по центру экрана");
-    sw(g, "Вспышка по краям экрана", "fx.edgeFlash", "Цветная вспышка в момент спавна руны");
-    para(g, "Тайминги меняются от патча к патчу. Если что-то не совпадает, поправь ползунками.");
-    bt(g, [["Вернуть тайминги по умолчанию", function () { S.timers = loadDefaultsOnly().timers; changed(); }, "danger", null, true]]);
   }
 
   function tabRoshan(a, b) {
     var g = group(a, "Рошан", { color: "#ef5350", path: "roshan.on" });
     para(g, "Таймер запускается сам, когда игра сообщает о смерти Рошана. Если не сработало, нажми «Рошан убит».");
-    sl(g, "Возрождение от", "roshan.min", 60, 1800, 15, fmt, "Самое раннее возрождение после смерти");
-    sl(g, "Возрождение до", "roshan.max", 60, 1800, 15, fmt, "Самое позднее возрождение после смерти");
-    sl(g, "Аегис исчезает через", "roshan.aegis", 60, 900, 15, fmt, "Сколько живёт Аегис после убийства Рошана");
+    kv(g, "Правило (7.42)", function () { return isTurbo() ? "4–5,5 мин, дальше быстрее" : "8–11 мин, дальше быстрее"; });
+    kv(g, "Убит в этом матче", function () { return roshanKills ? roshanKills + " раз" : "ещё нет"; });
+    kv(g, "Следующее окно", function () {
+      var w = roshanWindow(roshanKills + 1);
+      return minutes(w[0]) + "–" + minutes(w[1]) + " мин";
+    });
     bt(g, [["Рошан убит сейчас", function () { roshanKilled(M.clock, true); }, "danger", "DotaHelperRoshanMenu"],
       ["Сбросить", roshanReset, "ghost"]]);
-    var t = group(b, "Торментор", { color: "#7986cb" });
-    sl(t, "Возрождается через", "roshan.tormentor", 60, 1800, 30, fmt, "Время после убийства Торментора");
-    bt(t, [["Торментор убит", function () { tormentorKilled(M.clock); }, "ghost"]]);
-    var n = group(b, "Сейчас");
+    para(g, "С патча 7.42 каждое следующее убийство Рошана сокращает время возрождения на минуту, но не меньше 5–8 минут.");
+    var n = group(a, "Сейчас");
     kv(n, "Рошан", function () { return roshanKilledAt === null ? "не отмечен" : "убит в " + fmt(roshanKilledAt); });
     kv(n, "Окно возрождения", function () {
-      return roshanKilledAt === null ? "—" : fmt(roshanKilledAt + S.roshan.min) + " – " + fmt(roshanKilledAt + S.roshan.max);
+      return roshanKilledAt === null ? "—" : fmt(roshanKilledAt + roshanWin[0]) + " – " + fmt(roshanKilledAt + roshanWin[1]);
     });
     kv(n, "Аегис", function () { return oneshots.aegis ? "до " + fmt(oneshots.aegis.at[0]) : "—"; });
+
+    var t = group(b, "Торментор", { color: "#7986cb", path: "timers.tormentor.on" });
+    kv(t, "Первое появление", function () { return isTurbo() ? "7:30" : "15:00"; });
+    kv(t, "Возрождение", function () { return "через " + minutes(tormentorRespawn()) + " мин"; });
+    sw(t, "Звук", "timers.tormentor.sound", "Звук перед появлением Торментора");
+    bt(t, [["Торментор убит", function () { tormentorKilled(M.clock); }, "ghost"]]);
+    var m = group(b, "Режим матча");
+    para(m, "В Турбо Рошан и Торментор возвращаются вдвое быстрее, а Торментор появляется в 7:30. Мод определяет режим сам; если ошибся, выбери вручную (до конца матча).");
+    kv(m, "Сейчас", function () { return isTurbo() ? "Турбо" : "обычный"; });
+    kv(m, "Как узнали", function () { return turboInfo().src; });
+    var r = row(m, "Режим", "Авто: как определил мод. Выбор сбрасывается в следующем матче");
+    cbc(r.right, [["auto", "Авто"], ["normal", "Обычный"], ["turbo", "Турбо"]],
+      function () { return M.modeOverride; }, function (v) { M.modeOverride = v; }, "DHc_modeOverride", 130);
+    hintCur = "";
+  }
+
+  function tabWorld(a, b) {
+    var g = group(a, "Полоски над героями", { path: "world.on" });
+    para(g, "Над героем появляется полоска с оставшимся временем: телепорт, Eul, BKB и другие эффекты. Она двигается вместе с героем.");
+    para(g, "Мод показывает только то, что ты и так видишь: эффекты видимых героев. Враги в тумане не показываются.");
+    sw(g, "Враги", "world.enemies", "Полоски над видимыми врагами");
+    sw(g, "Союзники", "world.allies", "Полоски над союзниками: видно, кто телепортируется");
+    sw(g, "Свой герой", "world.self", "Над своим героем. Обычно не нужно: игра сама показывает это у панели способностей");
+    sl(g, "Размер", "world.size", 60, 160, 5, pct, "Масштаб полосок");
+    var t = group(b, "Что показывать");
+    sw(t, "Телепорт", "world.tp", "Свиток ТП и Boots of Travel: сколько осталось до телепорта");
+    sw(t, "Предметы", "world.items", "Eul, Wind Waker, BKB, Aeon Disk, Ghost, Eblade, Hex, Lotus Orb, Blade Mail, Satanic, Glimmer, Nullifier, Orchid, Smoke");
+    sw(t, "Руны", "world.runes", "Двойной урон, скорость, невидимость, волшебство, регенерация, щит");
+    var n = group(b, "Сейчас");
+    kv(n, "Полосок на экране", function () { return String(WB.shown); });
+    kv(n, "Эффектов найдено", function () { return String(WB.list.length); });
   }
 
   function tabEnemies(a, b) {
@@ -2534,9 +2917,8 @@ var DH = (function () {
     sl(g, "Убирать иконку через", "enemies.forget", 30, 900, 30, fmt, "После этого место уже неактуально");
     sl(g, "Размер иконки", "enemies.iconSize", 14, 48, 2, px, "Размер иконки героя на миникарте");
     sl(g, "Непрозрачность", "enemies.opacity", 20, 100, 5, pct, "Насколько заметна иконка");
-    var l = group(a, "Список и оповещения");
-    sw(l, "Окно «Пропали из вида»", "enemies.list", "Отдельное окно со списком врагов, которых не видно");
-    sw(l, "Карточка «Нет на карте»", "enemies.mia", "Оповещение, если враг пропал с линии");
+    var l = group(a, "Нет на карте", { path: "enemies.mia" });
+    para(l, "Карточка, если враг пропал с линии. Окно со списком пропавших включается в «Интерфейс».");
     sl(l, "Через сколько секунд", "enemies.miaSec", 3, 60, 1, sec, "Сколько секунд врага не видно, прежде чем показать карточку");
 
     var k = group(b, "Калибровка миникарты", { path: "map.calibrate", hint: "Показать квадраты вышек и героя для проверки" });
@@ -2618,13 +3000,15 @@ var DH = (function () {
     }, "accent", "DotaHelperToastTest"]]);
     para(g, "Карточки видны, когда идёт игра. Место на экране меняется в «Интерфейс → Переместить».");
     var e = group(b, "Эффекты экрана");
+    sl(e, "Яркость вспышек", "fx.flashPower", 0, 100, 5, function (v) { return v ? v + "%" : "выкл"; },
+      "Насколько ярко вспыхивают края экрана: руны, убийства, смерть, уровень, малое HP. 0 — без вспышек");
     sw(e, "Вспышка по краям", "fx.edgeFlash", "Цветная вспышка в момент спавна руны и события");
     sw(e, "Отсчёт 3-2-1 перед руной", "fx.bigCountdown", "Большие цифры по центру экрана");
     sw(e, "Убийство", "fx.killFx", "Золотая вспышка и серии ДВОЙНОЕ, ТРОЙНОЕ…");
     sw(e, "Смерть", "fx.deathFx", "Серая вспышка, когда ты погиб");
     sw(e, "Новый уровень", "fx.levelFx", "Голубая вспышка и надпись УРОВЕНЬ");
     var t = group(b, "Проверить");
-    bt(t, [["Вспышка", function () { flash(acc(), 0.9, 1); }, "ghost"],
+    bt(t, [["Вспышка", function () { flash(acc(), 0.9, 1); }, "ghost", "DotaHelperFlashTest"],
       ["Отсчёт", function () { centerFx("3", "#f5c542", 0.9, 120, "руны богатства"); }, "ghost"],
       ["Убийство", function () { onKill(1); }, "ghost"],
       ["Уровень", function () { centerFx("УРОВЕНЬ 7", "#40c4ff", 1.2, 64); flash("#40c4ff", 0.8, 0.7); }, "ghost"]]);
@@ -2651,39 +3035,13 @@ var DH = (function () {
     para(i, "Лента, пружинка, кольцо, пыльца, пузыри и снег переложены с библиотеки cursor-effects Тима Холмана (лицензия MIT) на панели Dota.");
   }
 
-  function tabMatch(a, b) {
-    var g = group(a, "Матч");
-    kv(g, "Стадия", function () { return (STAGES[M.state] || ("код " + M.state)) + (M.paused ? " · ПАУЗА" : ""); });
-    kv(g, "Игровое время", function () { return M.clock === null ? "ещё не идёт" : fmt(M.clock); });
-    kv(g, "Время суток", function () { return safe(function () { return Game.IsDayTime(); }, true) ? "день" : "ночь"; });
-    kv(g, "Режим", modeText);
-    kv(g, "Карта", function () { return M.map || "?"; });
-    kv(g, "Игроков в командах", function () { return M.players + (M.bots ? " (ботов " + M.bots + ")" : ""); });
-    kv(g, "Таймеры", function () { return timersActive() ? "работают" : "выключены (нестандартная карта)"; });
-    var p = group(b, "Игрок");
-    kv(p, "Сторона", function () { return M.team === 2 ? "Свет (Radiant)" : M.team === 3 ? "Тьма (Dire)" : "нет (зритель)"; });
-    kv(p, "Герой", function () { var h = myHero(); return h < 0 ? "ещё не выбран" : heroDisplayName(Entities.GetUnitName(h)); });
-    var lp = function () { return localPlayer(); };
-    kv(p, "Уровень", function () { return safe(function () { return Players.GetLevel(lp()); }, "?"); });
-    kv(p, "K / D / A", function () { return safe(function () { return Players.GetKills(lp()) + " / " + Players.GetDeaths(lp()) + " / " + Players.GetAssists(lp()); }, "?"); });
-    kv(p, "Ластхиты / денаи", function () { return safe(function () { return Players.GetLastHits(lp()) + " / " + Players.GetDenies(lp()); }, "?"); });
-    kv(p, "GPM / XPM", function () {
-      return safe(function () { return Math.round(Players.GetGoldPerMin(lp())) + " / " + Math.round(Players.GetXPPerMin(lp())); }, "?");
-    });
-    kv(p, "Золото", function () { return safe(function () { return Players.GetGold(lp()); }, "?"); });
-    var s = group(b, "Состояние скрипта");
-    kv(s, "Сбросов состояния", function () { return M.resets; });
-    kv(s, "Последний сброс", function () { return M.lastReset || "—"; });
-    bt(s, [["Сбросить состояние матча", function () { resetMatch("вручную"); }, "danger"]]);
-  }
-
   function tabAccept(a, b) {
     var g = group(a, "Авто-принятие", { path: "accept.on" });
     para(g, "Когда игра найдена, мод сам нажмёт «Принять» через заданное время. В окне поиска будет отсчёт и кнопка «Отмена».");
     sl(g, "Задержка", "accept.delay", 0, 30, 1, function (v) { return v ? v + " с" : "сразу"; }, "Сколько секунд ждать перед нажатием");
     var w = group(b, "Важно");
     para(w, "Если ты отошёл от компьютера, а матч принят, за неявку дадут штраф.");
-    para(w, "Эти настройки действуют, пока открыта Dota. Постоянное значение задаётся в Minify: шестерёнка у мода Dota Helper HUD, потом «Пропатчить».");
+    para(w, "Значение по умолчанию задаётся в Minify: шестерёнка у мода Dota Helper HUD, потом «Пропатчить». Изменённое здесь сохраняется вместе с остальными настройками.");
     para(w, "Если в Minify включён ещё и мод Auto Accept Match, выключи один из двух.");
   }
 
@@ -2691,15 +3049,17 @@ var DH = (function () {
     var g = group(a, "Как открыть меню");
     cb(g, "Клавиша", "menuKey", KEYS, "Клавиша, которая открывает и закрывает это меню", 140);
     sw(g, "Ctrl + Alt (зажать)", "menuChord", "Зажми Ctrl и Alt на полсекунды, и меню откроется. Запасной способ, если клавиша не ловится");
-    sw(g, "Кнопка «Меню» на экране", "ui.gear", "Её можно перетащить: «Расположение» вверху меню");
     kv(g, "Сработало", function () { var s = getShared(); return s.keyHow || "ещё ни разу"; });
     kv(g, "Ловля клавиши", function () {
       return (hotkey.global ? "глобально" : "") + (hotkey.global && hotkey.panel ? " + " : "") + (hotkey.panel ? "панель" : "") ||
         "не удалось";
     });
-    para(g, "Если клавиша не срабатывает, выбери другую или открывай меню кнопкой на экране и через Ctrl+Alt. Ещё можно один раз ввести в консоли Dota команду ниже: привязка сохранится.");
+    para(g, "Если клавиша не срабатывает, выбери другую или открывай меню кнопкой «Меню» на экране (включается в «Интерфейс») и через Ctrl+Alt. Ещё можно один раз ввести в консоли Dota команду ниже: привязка сохранится.");
     kv(g, "Команда", function () { return "bind \"" + S.menuKey + "\" \"" + CMD + "\""; });
-    presetGroup(a);
+    var st = group(a, "Сохранение настроек");
+    kv(st, "Сейчас", storeText);
+    kv(st, "Постоянное хранилище", function () { return pstore() ? "есть" : "нет в этой версии Dota"; });
+    para(st, "Настройки сохраняются сами и переживают новый матч. Если постоянного хранилища нет, они живут до перезапуска Dota, а после перезапуска берутся из Minify.");
     var i = group(b, "О моде");
     kv(i, "Версия", function () { return DH_VERSION; });
     kv(i, "Настройки из Minify", function () { return minifyLoaded ? "загружены" : "не найдены"; });
@@ -2710,10 +3070,10 @@ var DH = (function () {
     bt(r, [["Сбросить все настройки", function () { S = loadDefaultsOnly(); changed(); }, "danger", "DotaHelperResetAll", true]]);
   }
 
-  var TABF = { home: tabHome, timers: tabTimers, roshan: tabRoshan, enemies: tabEnemies, hero: tabHero,
-    interface: tabInterface, alerts: tabAlerts, cursor: tabCursor, match: tabMatch, accept: tabAccept, config: tabConfig };
+  var TABF = { home: tabHome, timers: tabTimers, roshan: tabRoshan, world: tabWorld, enemies: tabEnemies, hero: tabHero,
+    interface: tabInterface, alerts: tabAlerts, cursor: tabCursor, accept: tabAccept, config: tabConfig };
 
-  function loadDefaultsOnly() { var s = clone(DH_DEFAULTS); applyMinifyDefaults(s); return s; }
+  function loadDefaultsOnly() { var s = clone(DH_DEFAULTS); applyMinify(s, readMinify()); return s; }
 
   // ---------------- клавиша меню ----------------
   // Ловим клавишу сразу несколькими способами, хоть один да сработает:
@@ -2761,15 +3121,12 @@ var DH = (function () {
     shared.toggleMenu = toggleMenu;
     shared.menuKey = S.menuKey;
     bindPanoramaKey(S.menuKey);
+    // команду регистрирует каждый экземпляр (команда умирает вместе с контекстом, который её
+    // создал); обработчик всё равно открывает меню текущего владельца через общий объект
     if (!hotkey.cmd) {
-      if (shared.cmdRegistered) hotkey.cmd = true;
-      else {
-        try {
-          Game.AddCommand(CMD, keyHandler(null, "консоль"), "Dota Helper: открыть или закрыть меню", 0);
-          shared.cmdRegistered = true;
-          hotkey.cmd = true;
-        } catch (e) { logErr("AddCommand", e); }
-      }
+      hotkey.cmd = true;
+      try { Game.AddCommand(CMD, keyHandler(null, "консоль"), "Dota Helper: открыть или закрыть меню", 0); }
+      catch (e) { logErr("AddCommand", e); }
     }
     if (hotkey.boundKey !== S.menuKey) {
       try { Game.CreateCustomKeyBind(S.menuKey, CMD); hotkey.bind = true; hotkey.boundKey = S.menuKey; }
@@ -2786,69 +3143,154 @@ var DH = (function () {
   }
 
   // ---------------- главный цикл ----------------
-  var geoAt = -1, mmAt = -1;
+  // Скрипт подключён в два места: к самому HUD (hud_reborn.xml, основной) и к магазину
+  // (dota_hud_shop.xml, запасной на случай, если первый не загрузился). Работает один
+  // экземпляр: владелец пишет на панель HUD свой номер и раз в 0.1 с отметку времени.
+  // Основной вытесняет запасного; запасной берёт работу, только если владелец молчит
+  // больше 2 секунд (например, его панель удалили вместе с контекстом).
+  var HOST = isHudPanel(ctx) ? "hud" : "shop";
+  var PRIO = HOST === "hud" ? 2 : 1;
+  var TOKEN = HOST + "_" + Math.floor(Math.random() * 1e9).toString(36);
+  var owning = false, gen = 0, rebuiltAt = -99;
+  var geoAt = -1, mmAt = -1, worldAt = -1;
+
+  // запись о владельце лежит в атрибутах панели HUD: у нового матча новый HUD и чистая запись.
+  // Если атрибутов нет, запасной путь — общий объект интерфейса.
+  function attrsOk() {
+    return !!hud && safe(function () { return typeof hud.GetAttributeString === "function" && typeof hud.SetAttributeString === "function"; }, false);
+  }
+  function reg() {
+    if (attrsOk()) {
+      return {
+        tok: safe(function () { return hud.GetAttributeString("dh_owner", ""); }, "") || "",
+        prio: parseFloat(safe(function () { return hud.GetAttributeString("dh_prio", "0"); }, "0")) || 0,
+        beat: parseFloat(safe(function () { return hud.GetAttributeString("dh_beat", "0"); }, "0")) || 0
+      };
+    }
+    var o = shared.owner;
+    return o ? { tok: o.tok, prio: o.prio, beat: o.beat } : { tok: "", prio: 0, beat: 0 };
+  }
+  function setReg(tok, prio) {
+    var t = String(Date.now());
+    safe(function () { hud.SetAttributeString("dh_owner", tok); hud.SetAttributeString("dh_prio", String(prio)); hud.SetAttributeString("dh_beat", t); });
+    shared.owner = { tok: tok, prio: prio, beat: Date.now() };
+  }
+  function beat() {
+    safe(function () { hud.SetAttributeString("dh_beat", String(Date.now())); });
+    if (shared.owner && shared.owner.tok === TOKEN) shared.owner.beat = Date.now();
+  }
+  function canOwn() {
+    var r = reg();
+    if (!r.tok || r.tok === TOKEN) return true;
+    if (Date.now() - r.beat > 2000) return true;       // владелец замолчал
+    return PRIO > r.prio;                              // основной вытесняет запасного
+  }
+  function stillOwner() { var r = reg(); return !r.tok || r.tok === TOKEN; }
 
   function alive() { return ctx.IsValid() && root && root.IsValid(); }
 
   function stop() {
+    flushSave(true);
+    if (stillOwner()) {          // освобождаем место сразу, не дожидаясь 2 секунд тишины
+      safe(function () { hud.SetAttributeString("dh_owner", ""); });
+      if (shared.owner && shared.owner.tok === TOKEN) shared.owner = null;
+    }
     if (root && root.IsValid()) root.DeleteAsync(0);
+    root = null;
+    if (menu.open) menu.open = false;
     subs.forEach(function (h) { try { GameEvents.Unsubscribe(h); } catch (e) { /* уже нет */ } });
     subs = [];
   }
 
+  function part(name, fn) {
+    try { fn(); } catch (e) { DIAG.last = name + ": " + e; DIAG.lastAt = wall(); DIAG.count++; logErr(name, e); }
+  }
+
   function step() {
+    DIAG.ticks++;
     var now = wall();
-    updateMatch();
+    part("матч", updateMatch);
     var clock = M.clock;
-    if (now - geoAt > 0.5) { geoAt = now; updateGeometry(); placeAll(); if (menu.open) placeMenu(); }
-    if (now - mmAt > 0.5) { mmAt = now; placeMinimap(); detectBounds(); }
-    if (clock !== null) {
-      tickTimers(clock);
-      if (!M.spectator) checkHero(clock);
-      else H.lowHp = 0;
-    } else {
-      prevClock = null;
-      H.lowHp = 0;
+    part("геометрия", function () { if (now - geoAt > 0.5) { geoAt = now; updateGeometry(); placeAll(); if (menu.open) placeMenu(); } });
+    part("миникарта", function () { if (now - mmAt > 0.5) { mmAt = now; placeMinimap(); detectBounds(); } });
+    part("таймеры", function () { if (clock !== null) tickTimers(clock); else prevClock = null; });
+    part("герой", function () { if (clock !== null && !M.spectator) checkHero(clock); else H.lowHp = 0; });
+    part("враги", function () {
+      if (clock !== null && !M.spectator && (S.enemies.lastSeen || S.enemies.list || S.enemies.mia || S.world.on)) trackEnemies(clock);
+    });
+    part("полоски", function () { scanWorld(clock); });
+    part("карточки", function () { updateCards(clock); });
+    part("окна", function () { updateWindows(clock); });
+    part("миникарта", function () { updateMarkers(clock); });
+    if (menu.open) menu.live.concat(menu.always).forEach(function (f) { part("меню", f); });
+    part("сохранение", function () { flushSave(false); });
+  }
+
+  function loop(g) {
+    if (g !== gen || !owning) return;
+    if (!ctx.IsValid()) { owning = false; stop(); return; }
+    if (!stillOwner()) { yieldOwner(); return; }
+    beat();
+    if (!root || !root.IsValid()) {               // нашу панель удалили, а мы всё ещё владелец
+      if (wall() - rebuiltAt < 1) { $.Schedule(0.1, function () { loop(g); }); return; }
+      rebuiltAt = wall();
+      build();
     }
-    if (clock !== null && !M.spectator && (S.enemies.lastSeen || S.enemies.list || S.enemies.mia)) trackEnemies(clock);
-    updateCards(clock);
-    updateWindows(clock);
-    updateMarkers(clock);
-    if (menu.open) menu.live.concat(menu.always).forEach(function (f) { try { f(); } catch (e) { logErr("меню", e); } });
+    step();
+    $.Schedule(0.1, function () { loop(g); });
   }
 
-  function loop() {
-    if (!alive()) { stop(); return; }   // интерфейс перезагрузился: этот экземпляр останавливается
-    try { step(); } catch (e) { logErr("цикл", e); }
-    $.Schedule(0.1, loop);
-  }
-
-  function fxLoop() {
-    if (!alive()) return;
+  function fxLoop(g) {
+    if (g !== gen || !owning || !alive()) return;
     try { fxStep(); } catch (e) { logErr("эффекты", e); }
-    $.Schedule(0.016, fxLoop);
+    $.Schedule(0.016, function () { fxLoop(g); });
   }
 
   function subscribe(name, fn) {
-    try { subs.push(GameEvents.Subscribe(name, function (ev) { try { fn(ev); } catch (e) { logErr(name, e); } })); }
+    try { subs.push(GameEvents.Subscribe(name, function (ev) { if (owning) { try { fn(ev); } catch (e) { logErr(name, e); } } })); }
     catch (e) { logErr("Subscribe " + name, e); }
   }
 
   function start() {
+    gen++;
+    var g = gen;
+    S = loadSettings();
     build();
     registerHotkey();
     subscribe("dota_roshan_kill", function () { roshanKilled(M.clock, false); });
     subscribe("dota_miniboss_kill", function () { tormentorKilled(M.clock); });
     updateGeometry();
-    $.Msg("[DotaHelper] загружен v" + DH_VERSION + " · клавиша " + keyName(S.menuKey) + ": " +
-      (hotkey.global ? "глобально" : (hotkey.panel ? "панель" : "нет")) + " · команда " + CMD + ": " + (hotkey.cmd ? "да" : "нет") +
-      " · Ctrl+Alt: " + (S.menuChord ? "да" : "нет") + " · настройки Minify: " + (minifyLoaded ? "да" : "нет"));
-    loop();
-    fxLoop();
+    $.Msg("[DotaHelper] загружен v" + DH_VERSION + " · " + (HOST === "hud" ? "HUD" : "магазин (запасной)") +
+      " · клавиша " + keyName(S.menuKey) + ": " + (hotkey.global ? "глобально" : (hotkey.panel ? "панель" : "нет")) +
+      " · команда " + CMD + ": " + (hotkey.cmd ? "да" : "нет") + " · Ctrl+Alt: " + (S.menuChord ? "да" : "нет") +
+      " · Minify: " + (minifyLoaded ? "да" : "нет") + " · настройки: " + (store.from || "по умолчанию"));
+    loop(g);
+    fxLoop(g);
+  }
+
+  function claim() {
+    setReg(TOKEN, PRIO);
+    owning = true;
+    start();
+  }
+
+  function yieldOwner() {
+    owning = false;
+    gen++;
+    stop();
+    $.Msg("[DotaHelper] работу взял другой экземпляр, этот (" + (HOST === "hud" ? "HUD" : "магазин") + ") ждёт в запасе");
+    $.Schedule(0.5, boot);
+  }
+
+  function boot() {
+    if (owning || !ctx.IsValid()) return;
+    hud = findHud();
+    if (canOwn()) claim();
+    else $.Schedule(0.5, boot);
   }
 
   return {
-    start: start,
+    start: boot,
     // для тестов
     _occurrencesBetween: occurrencesBetween, _nextOccurrence: nextOccurrence, _fmt: fmt, _fmtAgo: fmtAgo,
     _zoneOf: zoneOf, _inSafelane: inSafelane, _mapKindOf: mapKindOf, _hsl: hsl,
@@ -2857,7 +3299,10 @@ var DH = (function () {
     _match: function () { return M; }, _menu: function () { return menu; }, _fx: function () { return FX; },
     _toggleMenu: toggleMenu, _bounds: function () { return MAPB; }, _minimap: function () { return mm; },
     _hotkey: function () { return hotkey; }, _edit: function () { return edit; }, _drag: function () { return drag; },
-    _el: function () { return L.el; }, _applyPreset: applyPreset, _rootSize: rootSize, _shared: function () { return shared; }
+    _el: function () { return L.el; }, _applyPreset: applyPreset, _rootSize: rootSize, _shared: function () { return shared; },
+    _owning: function () { return owning; }, _host: HOST, _turbo: turboInfo, _world: function () { return WB; },
+    _roshanWindow: roshanWindow, _store: function () { return store; }, _diag: function () { return DIAG; },
+    _flush: function () { flushSave(true); }
   };
 })();
 
