@@ -1,5 +1,5 @@
 "use strict";
-// Dota Helper HUD v3.2: меню в стиле чит-меню, таймеры, оповещения, окна, которые можно
+// Dota Helper HUD v3.3: меню в стиле чит-меню, таймеры, оповещения, окна, которые можно
 // перетаскивать мышью, полоски над героями (ТП, Eul, BKB), трейлы курсора, последнее место
 // врагов на миникарте.
 //
@@ -9,7 +9,10 @@
 // последним, и считает секунды. Дополнительно он сверяет координаты с радиусом обзора
 // союзников и не записывает точку, которую союзники видеть не могли.
 
-var DH_VERSION = "3.2.0";
+var DH_VERSION = "3.3.0";
+// Номер последней версии на GitHub. Из игры мод только сверяет номер: менять файлы на диске
+// Panorama не умеет. Сам мод обновляет файл «Обновить мод.bat» в папке мода.
+var DH_UPDATE_URL = "https://raw.githubusercontent.com/Astaral-graf/dota2/main/Dota%20Helper%20HUD/version.txt";
 
 // ===================== НАСТРОЙКИ ПО УМОЛЧАНИЮ =====================
 // В игре всё это меняется в меню: Insert, Ctrl+Alt (зажать) или кнопка «Меню» на экране.
@@ -2298,7 +2301,7 @@ var DH = (function () {
       ["alerts", "Оповещения", "Карточки с отсчётом, вспышки и звуки"],
       ["cursor", "Курсор", "Трейл за мышью и круги при клике"]]],
     ["ПРОЧЕЕ", [["accept", "Авто-принятие", "Автоматически принимать найденную игру"],
-      ["config", "Конфиг", "Клавиша меню, сохранение настроек, сброс, о моде"]]]
+      ["config", "Конфиг", "Клавиша меню, сохранение настроек, обновление, сброс"]]]
   ];
 
   function tabInfo(id) {
@@ -3045,6 +3048,64 @@ var DH = (function () {
     para(w, "Если в Minify включён ещё и мод Auto Accept Match, выключи один из двух.");
   }
 
+  // ---------------- обновления ----------------
+  // Только по кнопке: мод сам в сеть не ходит. $.AsyncWebRequest есть в API Panorama Dota,
+  // но работает ли он вне кастомок, неизвестно, поэтому любой исход показываем в меню.
+  var UPD = { state: "idle", remote: "", err: "", gen: 0 };
+
+  function verCmp(a, b) {
+    var x = String(a).split("."), y = String(b).split(".");
+    for (var i = 0; i < Math.max(x.length, y.length); i++) {
+      var d = (parseInt(x[i], 10) || 0) - (parseInt(y[i], 10) || 0);
+      if (d) return d > 0 ? 1 : -1;
+    }
+    return 0;
+  }
+
+  function verOf(r) {
+    var t = r;
+    if (t && typeof t === "object") t = t.responseText !== undefined ? t.responseText : t.version;
+    var m = /(\d+\.\d+(?:\.\d+)?)/.exec(String(t || ""));
+    return m ? m[1] : "";
+  }
+
+  function checkUpdate() {
+    if (UPD.state === "checking") return;
+    var gen = ++UPD.gen;
+    UPD.err = "";
+    if (typeof $.AsyncWebRequest !== "function") { UPD.state = "noapi"; return; }
+    UPD.state = "checking";
+    var done = function (st, v, err) {
+      if (gen !== UPD.gen || UPD.state !== "checking") return;
+      UPD.state = st; UPD.remote = v || ""; UPD.err = err || "";
+      if (st === "new") note("update", "Есть обновление v" + UPD.remote,
+        "Закрой Dota и запусти «Обновить мод.bat» в папке мода", "#7ee787", 8);
+    };
+    try {
+      $.AsyncWebRequest(DH_UPDATE_URL + "?t=" + Date.now(), {
+        type: "GET", timeout: 10000,
+        success: function (r) {
+          var v = verOf(r);
+          if (!v) done("error", "", "пустой ответ");
+          else done(verCmp(v, DH_VERSION) > 0 ? "new" : "same", v);
+        },
+        error: function (e) { done("error", "", e && e.status ? "код " + e.status : "нет связи"); }
+      });
+    } catch (e) { done("error", "", String(e)); }
+    $.Schedule(12, function () { done("error", "", "нет ответа"); });
+  }
+
+  function updateText() {
+    switch (UPD.state) {
+      case "checking": return "проверяю…";
+      case "new": return "есть v" + UPD.remote;
+      case "same": return verCmp(UPD.remote, DH_VERSION) < 0 ? "у тебя новее (там v" + UPD.remote + ")" : "у тебя последняя";
+      case "noapi": return "из игры проверить нельзя";
+      case "error": return "не удалось: " + UPD.err;
+      default: return "не проверяли";
+    }
+  }
+
   function tabConfig(a, b) {
     var g = group(a, "Как открыть меню");
     cb(g, "Клавиша", "menuKey", KEYS, "Клавиша, которая открывает и закрывает это меню", 140);
@@ -3060,8 +3121,12 @@ var DH = (function () {
     kv(st, "Сейчас", storeText);
     kv(st, "Постоянное хранилище", function () { return pstore() ? "есть" : "нет в этой версии Dota"; });
     para(st, "Настройки сохраняются сами и переживают новый матч. Если постоянного хранилища нет, они живут до перезапуска Dota, а после перезапуска берутся из Minify.");
+    var u = group(b, "Обновление");
+    kv(u, "Версия", function () { return DH_VERSION; });
+    kv(u, "На GitHub", updateText);
+    bt(u, [["Проверить обновления", checkUpdate, "ghost", "DotaHelperCheckUpdate"]]);
+    para(u, "Обновить мод: закрой Dota и запусти «Обновить мод.bat» в папке мода (Minify\\mods\\Dota Helper HUD). Он скачает новую версию, сохранит копию старой и откроет Minify: останется нажать «Пропатчить». Настройки не сбросятся.");
     var i = group(b, "О моде");
-    kv(i, "Версия", function () { return DH_VERSION; });
     kv(i, "Настройки из Minify", function () { return minifyLoaded ? "загружены" : "не найдены"; });
     para(i, "Мод только показывает подсказки: ничего не нажимает за тебя (кроме «Принять» в окне поиска, если включено) и не отдаёт приказы. Про врагов знает только то, что ты уже видел.");
     para(i, "Valve официально не поддерживает моды интерфейса. За VPK-моды банов не было, но гарантий нет.");
@@ -3302,7 +3367,7 @@ var DH = (function () {
     _el: function () { return L.el; }, _applyPreset: applyPreset, _rootSize: rootSize, _shared: function () { return shared; },
     _owning: function () { return owning; }, _host: HOST, _turbo: turboInfo, _world: function () { return WB; },
     _roshanWindow: roshanWindow, _store: function () { return store; }, _diag: function () { return DIAG; },
-    _flush: function () { flushSave(true); }
+    _flush: function () { flushSave(true); }, _upd: function () { return UPD; }
   };
 })();
 

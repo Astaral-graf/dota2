@@ -11,6 +11,7 @@
 - 10 трейлов мыши (лента, радуга, пружинка, кольцо, пыльца фей, пузыри, снег и другие), круги при клике, серии убийств, уровень.
 - Понимает стадию игры, паузу, новый матч, режим (All Pick, Single Draft, Турбо), ботов, кастомки, режим зрителя.
 - Настройки из меню сохраняются между матчами.
+- Обновление одной кнопкой: «Обновить мод.bat» в папке мода скачает новую версию с GitHub, потом нажми «Пропатчить».
 - Авто-принятие матча с отсчётом и кнопкой «Отмена».
 
 Настройки по умолчанию: шестерёнка этого мода. Ничего не нажимает за тебя, кроме «Принять» (если включено).
@@ -28,6 +29,7 @@ In-match helper drawn by the Dota HUD itself. **Insert**, holding **Ctrl+Alt** o
 - 10 mouse trails (ribbon, rainbow, spring, ring, fairy dust, bubbles, snow and more), click ripples, kill streaks, level up.
 - Understands game stage, pause, new match, mode (All Pick, Single Draft, Turbo), bots, custom maps, spectator mode.
 - Menu settings persist between matches.
+- One-click update: run "Обновить мод.bat" in the mod folder, then press Patch in Minify.
 - Auto-accept with countdown and Cancel button.
 
 Defaults: this mod's gear icon. Never acts for you, except pressing Accept if enabled.

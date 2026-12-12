@@ -68,8 +68,21 @@ function dollar(ctxPanel) {
     DispatchEvent: (name) => dispatched.push(name),
     RegisterKeyBind: (p, key, fn) => panoramaKeys.push({ p, key, fn }),
     get persistentStorage() { return pstoreOn ? pstore : undefined; },
+    get AsyncWebRequest() { return webMode ? webRequest : undefined; },
   };
 }
+// $.AsyncWebRequest: есть ли он в HUD Dota, неизвестно, поэтому проверяем и без него
+let webMode = null;
+const webCalls = [];
+function webRequest(url, o) {
+  webCalls.push(url);
+  if (webMode === "throw") throw new Error("запрещено");
+  const later = (fn) => scheduled.push({ due: wallNow + 0.3, fn });
+  if (webMode === "new") later(() => o.success("3.9.0\n", "success", "OK"));
+  if (webMode === "same") later(() => o.success({ responseText: webSame, status: 200 }, "success", "OK"));
+  if (webMode === "404") later(() => o.error({ status: 404, statusText: "Not Found", responseText: "" }, "error", "Not Found"));
+}
+let webSame = "";
 // $.persistentStorage: в Dota может не быть, поэтому проверяем оба случая
 let pstoreOn = true;
 const pstore = { data: {}, writes: 0, getItem(k) { return this.data[k] === undefined ? null : this.data[k]; },
@@ -631,6 +644,44 @@ runWall(0.4);
 keyFns("key_delete").forEach(k => k.fn("keyboard", 1, k.p));
 assert.ok(DH._menu().open, "старая клавиша Delete больше не закрывает меню");
 assert.ok(labelsIn(DH._el().gear).indexOf("Insert") >= 0, "на кнопке «Меню» новая клавиша");
+
+// проверка обновлений: только по кнопке, из игры мод лишь сверяет номер версии
+const MOD_DIR = path.join(__dirname, "..", "Dota Helper HUD");
+const jsVersion = /DH_VERSION = "([^"]+)"/.exec(fs.readFileSync(path.join(MOD_DIR, "files_uncompiled/panorama/scripts/dota_helper.js"), "utf8"))[1];
+assert.strictEqual(fs.readFileSync(path.join(MOD_DIR, "version.txt"), "utf8").trim(), jsVersion, "version.txt совпадает с DH_VERSION");
+assert.ok(fs.existsSync(path.join(MOD_DIR, "Обновить мод.bat")) && fs.existsSync(path.join(MOD_DIR, "update.ps1")), "обновлятор лежит в папке мода");
+assert.ok(/не проверяли/.test(labelsIn(content())), "сам мод в сеть не ходит");
+assert.deepStrictEqual(webCalls, [], "без кнопки запросов нет");
+const updState = () => DH._upd().state;
+byId("DotaHelperCheckUpdate").events.onactivate(); runWall(0.3);
+assert.strictEqual(updState(), "noapi");
+assert.ok(/из игры проверить нельзя/.test(labelsIn(content())), "нет API: так и пишем");
+webMode = "new";
+byId("DotaHelperCheckUpdate").events.onactivate(); runWall(0.1);
+assert.ok(/проверяю/.test(labelsIn(content())), "идёт проверка");
+runWall(0.5);
+assert.strictEqual(updState(), "new");
+assert.ok(/есть v3\.9\.0/.test(labelsIn(content())), "нашлась новая версия");
+assert.ok(webCalls[0].indexOf("https://raw.githubusercontent.com/Astaral-graf/dota2/main/Dota%20Helper%20HUD/version.txt") === 0, webCalls[0]);
+assert.ok(DH._cards().some(c => c.key === "update"), "карточка про обновление");
+webMode = "same"; webSame = jsVersion + "\n";
+byId("DotaHelperCheckUpdate").events.onactivate(); runWall(0.6);
+assert.ok(/у тебя последняя/.test(labelsIn(content())), "та же версия");
+webSame = "3.0.1";
+byId("DotaHelperCheckUpdate").events.onactivate(); runWall(0.6);
+assert.ok(/у тебя новее/.test(labelsIn(content())), "на GitHub старее");
+webMode = "404";
+byId("DotaHelperCheckUpdate").events.onactivate(); runWall(0.6);
+assert.ok(/не удалось: код 404/.test(labelsIn(content())), "ошибка сервера");
+webMode = "silent";
+byId("DotaHelperCheckUpdate").events.onactivate(); runWall(5);
+assert.strictEqual(updState(), "checking");
+runWall(8);
+assert.ok(/не удалось: нет ответа/.test(labelsIn(content())), "сервер молчит");
+webMode = "throw";
+byId("DotaHelperCheckUpdate").events.onactivate(); runWall(0.3);
+assert.strictEqual(updState(), "error");
+webMode = null;
 
 // пресеты (на «Главной»)
 hud.FindChildTraverse("DotaHelperTab_home").events.onactivate();
