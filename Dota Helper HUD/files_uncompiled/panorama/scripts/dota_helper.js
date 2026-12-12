@@ -9,7 +9,7 @@
 // последним, и считает секунды. Дополнительно он сверяет координаты с радиусом обзора
 // союзников и не записывает точку, которую союзники видеть не могли.
 
-var DH_VERSION = "3.3.0";
+var DH_VERSION = "3.3.1";
 // Номер последней версии на GitHub. Из игры мод только сверяет номер: менять файлы на диске
 // Panorama не умеет. Сам мод обновляет файл «Обновить мод.bat» в папке мода.
 var DH_UPDATE_URL = "https://raw.githubusercontent.com/Astaral-graf/dota2/main/Dota%20Helper%20HUD/version.txt";
@@ -2832,7 +2832,7 @@ var DH = (function () {
 
     presetGroup(b);
     var s2 = group(b, "Состояние мода");
-    kv(s2, "Работает из", function () { return HOST === "hud" ? "HUD (основной)" : "магазина (запасной)"; });
+    kv(s2, "Работает из", function () { return HOST === "hud" ? "главного HUD" : "магазина"; });
     kv(s2, "Настройки", storeText);
     kv(s2, "Номер игрока", function () { return M.lp >= 0 ? String(M.lp) : "не найден"; });
     kv(s2, "Ошибки", function () { return DIAG.count ? DIAG.count + ", последняя " + fmtAgo(wall() - DIAG.lastAt) + " назад" : "нет"; });
@@ -3208,11 +3208,12 @@ var DH = (function () {
   }
 
   // ---------------- главный цикл ----------------
-  // Скрипт подключён в два места: к самому HUD (hud_reborn.xml, основной) и к магазину
-  // (dota_hud_shop.xml, запасной на случай, если первый не загрузился). Работает один
-  // экземпляр: владелец пишет на панель HUD свой номер и раз в 0.1 с отметку времени.
-  // Основной вытесняет запасного; запасной берёт работу, только если владелец молчит
-  // больше 2 секунд (например, его панель удалили вместе с контекстом).
+  // Скрипт всегда подключён к магазину (dota_hud_shop.xml). С галочкой Minify dh_hud_host
+  // он подключается ещё и к самому HUD (hud_reborn.xml): по умолчанию она выключена, потому что
+  // пересборка этого большого файла может уронить компилятор Valve при патче. Если подключены
+  // оба, работает один экземпляр: владелец пишет на панель HUD свой номер и раз в 0.1 с отметку
+  // времени. HUD вытесняет магазин; магазин берёт работу, только если владелец молчит больше
+  // 2 секунд (например, его панель удалили вместе с контекстом).
   var HOST = isHudPanel(ctx) ? "hud" : "shop";
   var PRIO = HOST === "hud" ? 2 : 1;
   var TOKEN = HOST + "_" + Math.floor(Math.random() * 1e9).toString(36);
@@ -3325,7 +3326,7 @@ var DH = (function () {
     subscribe("dota_roshan_kill", function () { roshanKilled(M.clock, false); });
     subscribe("dota_miniboss_kill", function () { tormentorKilled(M.clock); });
     updateGeometry();
-    $.Msg("[DotaHelper] загружен v" + DH_VERSION + " · " + (HOST === "hud" ? "HUD" : "магазин (запасной)") +
+    $.Msg("[DotaHelper] загружен v" + DH_VERSION + " · " + (HOST === "hud" ? "главный HUD" : "магазин") +
       " · клавиша " + keyName(S.menuKey) + ": " + (hotkey.global ? "глобально" : (hotkey.panel ? "панель" : "нет")) +
       " · команда " + CMD + ": " + (hotkey.cmd ? "да" : "нет") + " · Ctrl+Alt: " + (S.menuChord ? "да" : "нет") +
       " · Minify: " + (minifyLoaded ? "да" : "нет") + " · настройки: " + (store.from || "по умолчанию"));

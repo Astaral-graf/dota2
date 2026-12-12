@@ -294,7 +294,7 @@ assert.deepStrictEqual(keybinds[0], ["DEL", "dota_helper_menu"], "клавиша
 const keyFns = (code) => panoramaKeys.filter(k => k.key === code);
 assert.ok(keyFns("key_delete").some(k => k.p === "") && keyFns("key_delete").some(k => k.p && k.p.id),
   "RegisterKeyBind: глобально и на панели: " + panoramaKeys.map(k => k.key + "@" + (k.p === "" ? "''" : k.p.id)).join(", "));
-assert.ok(msgs.some(m => m.indexOf("[DotaHelper] загружен v") === 0 && /· HUD ·/.test(m)), "сообщение о загрузке: " + msgs.join(" | "));
+assert.ok(msgs.some(m => m.indexOf("[DotaHelper] загружен v") === 0 && /· главный HUD ·/.test(m)), "сообщение о загрузке: " + msgs.join(" | "));
 assert.ok(msgs.some(m => /^\[DotaHelper\] матч: Подготовка .* игрок 0 · команда 2 · герой npc_dota_hero_juggernaut/.test(m)),
   "в консоли видно, что мод понял о матче: " + msgs.join(" | "));
 
@@ -619,7 +619,7 @@ runWall(0.2);
 const matchText = labelsIn(menuWin);
 assert.ok(/Игра идёт/.test(matchText) && /Свет/.test(matchText) && /ботов 9/.test(matchText) && /Juggernaut|juggernaut/.test(matchText),
   "«Главная» показывает матч:\n" + matchText);
-assert.ok(/HUD \(основной\)/.test(matchText), "видно, откуда работает мод");
+assert.ok(/главного HUD/.test(matchText), "видно, откуда работает мод");
 
 // яркость вспышек
 hud.FindChildTraverse("DotaHelperTab_alerts").events.onactivate();
@@ -647,6 +647,16 @@ assert.ok(labelsIn(DH._el().gear).indexOf("Insert") >= 0, "на кнопке «�
 
 // проверка обновлений: только по кнопке, из игры мод лишь сверяет номер версии
 const MOD_DIR = path.join(__dirname, "..", "Dota Helper HUD");
+// hud_reborn.xml Minify трогает только с галочкой dh_hud_host (по умолчанию выключена):
+// без неё компилятор собирает те же файлы, что и в v3.1
+{
+  const xmlCfg = JSON.parse(fs.readFileSync(path.join(MOD_DIR, "xml.json"), "utf8"));
+  const manifest = JSON.parse(fs.readFileSync(path.join(MOD_DIR, "manifest.json"), "utf8"));
+  assert.ok(xmlCfg["panorama/layout/hud/hud_reborn.xml"].every(m => m.if === "dh_hud_host"), "hud_reborn.xml только с галочкой");
+  assert.ok(xmlCfg["panorama/layout/hud/dota_hud_shop.xml"].every(m => !m.if), "магазин всегда");
+  const hh = manifest.settings.find(x => x.key === "dh_hud_host");
+  assert.ok(hh && hh.type === "checkbox" && hh.default === false, "галочка dh_hud_host выключена по умолчанию");
+}
 const jsVersion = /DH_VERSION = "([^"]+)"/.exec(fs.readFileSync(path.join(MOD_DIR, "files_uncompiled/panorama/scripts/dota_helper.js"), "utf8"))[1];
 assert.strictEqual(fs.readFileSync(path.join(MOD_DIR, "version.txt"), "utf8").trim(), jsVersion, "version.txt совпадает с DH_VERSION");
 assert.ok(fs.existsSync(path.join(MOD_DIR, "Обновить мод.bat")) && fs.existsSync(path.join(MOD_DIR, "update.ps1")), "обновлятор лежит в папке мода");
