@@ -16,6 +16,8 @@
 
 Настройки по умолчанию: шестерёнка этого мода. Ничего не нажимает за тебя, кроме «Принять» (если включено).
 
+Скрипты мода (`script_after_decompile.py`, `script_after_recompile.py`) нужны только для галочки «к главному HUD»: на время компиляции они подставляют прозрачные заглушки вместо видео игры, которых не видит компилятор Minify, и удаляют их до упаковки. Больше они ничего не делают.
+
 <!-- lang:en -->
 
 In-match helper drawn by the Dota HUD itself. **Insert**, holding **Ctrl+Alt** or the on-screen **Menu** button opens a cheat-style menu: sections on the left, a hint for every setting on hover.
@@ -33,3 +35,5 @@ In-match helper drawn by the Dota HUD itself. **Insert**, holding **Ctrl+Alt** o
 - Auto-accept with countdown and Cancel button.
 
 Defaults: this mod's gear icon. Never acts for you, except pressing Accept if enabled.
+
+The mod's scripts (`script_after_decompile.py`, `script_after_recompile.py`) only matter for the main HUD checkbox: while compiling they stand in transparent placeholders for game videos Minify's compiler cannot see, and remove them before packing. They do nothing else.
