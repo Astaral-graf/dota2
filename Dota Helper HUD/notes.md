@@ -4,9 +4,12 @@
 
 - Тайминги патча 7.42 встроены: руны, святилища мудрости, отвод, стак, лотосы (в Турбо каждые 1,5 минуты), Торментор, Рошан (каждое следующее убийство на минуту быстрее), Турбо определяется сам (по классу HUD или по двойному пассивному золоту).
 - Руны: карточка за 10 с, большой отсчёт 3-2-1, вспышка по краям (яркость настраивается). Отвод и стак только у своей линии или в своём лесу.
-- Окно «Враги»: уровень каждого врага, таймер возрождения, где и сколько секунд назад ты его видел. Карточки «Перевес: 5 на 3», «У врага 6 уровень».
-- Звуки убийства, смерти и возрождения на выбор.
-- Полоски над героями: ТП, Eul, BKB, руны и другие эффекты видимых героев. Только там, где игра даёт данные юнитов (кастомки); в обычном матче и Турбо их нет.
+- Окно «Враги»: уровень каждого врага, таймер возрождения, где и сколько секунд назад ты его видел. Выключается крестиком в заголовке или во вкладке «Враги». Карточки «Перевес: 5 на 3», «У врага 6 уровень».
+- «Добей»: красная метка над видимым врагом с малым HP (порог в % и в HP).
+- Звуки убийства, смерти и возрождения: любой звук в любом списке, есть свои звуки мода (лежат в `files/panorama/videos/dota_helper`).
+- Твой ТП: кольцо с отсчётом на миникарте и на земле там, куда ты телепортируешься.
+- Эффект вокруг своего героя: сферы на орбите, нимб, кольцо у ног или светлячки.
+- Полоски над героями: ТП, Eul (крупно и неподвижно), BKB, руны и другие эффекты видимых героев. Только там, где игра даёт данные юнитов (кастомки); в обычном матче и Турбо их нет.
 - Последнее место врагов на миникарте: серая иконка и секундомер. Только то, что ты уже видел.
 - Свой герой: малый HP, ульта, предметы с откатом, Мидас, нет ТП, очко навыка, смерть и байбек, цель по ластхитам. В обычном матче всё это читается с нижней панели HUD.
 - Окна таймеров, врагов, оповещений и водяной знак можно перетаскивать: меню → «Расположение».
@@ -26,9 +29,12 @@ In-match helper drawn by the Dota HUD itself. **Insert**, holding **Ctrl+Alt** o
 
 - Patch 7.42 timings built in: runes, wisdom shrines, pull, stack, lotus (every 90 s in Turbo), Tormentor, Roshan (each later kill respawns a minute sooner); Turbo is detected (HUD class or doubled passive gold).
 - Runes: card 10 s ahead, big 3-2-1 countdown, screen-edge flash (adjustable brightness). Pull and stack only near your safe lane or jungle.
-- Enemies window: each enemy's level, respawn timer, where and how long ago you saw them. Cards for "5 vs 3" and an enemy reaching level 6.
-- Kill, death and respawn sounds to choose from.
-- Bars above heroes: TP, Eul, BKB, runes and other effects on visible heroes. Only where the game gives unit data (custom games); not in regular matches or Turbo.
+- Enemies window: each enemy's level, respawn timer, where and how long ago you saw them. Close it with the × in its header or in the Enemies tab. Cards for "5 vs 3" and an enemy reaching level 6.
+- "Finish him": a red mark over a visible enemy with low HP (threshold in % and in HP).
+- Kill, death and respawn sounds: any sound in any list, including the mod's own sounds (in `files/panorama/videos/dota_helper`).
+- Your TP: a ring with a countdown on the minimap and on the ground where you are teleporting.
+- An effect around your hero: orbiting orbs, halo, ring at the feet or fireflies.
+- Bars above heroes: TP, Eul (large and steady), BKB, runes and other effects on visible heroes. Only where the game gives unit data (custom games); not in regular matches or Turbo.
 - Enemy last-seen positions on the minimap: faded icon with a timer. Only what you have already seen.
 - Your hero: low HP, ultimate, long-cooldown items, idle Midas, missing TP, unspent skill point, death and buyback, last-hit goal. In regular matches this is read from the bottom HUD panel.
 - Timers, enemies, notifications and the watermark are draggable: menu → Layout.

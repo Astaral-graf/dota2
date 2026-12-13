@@ -58,7 +58,13 @@ class Panel {
     return out;
   }
   SetAttributeString(k, v) { this.attrs[k] = String(v); }
+  // MoviePanel: свои звуки мода проигрываются как видео
+  SetMovie(u) { this.movie = u; }
+  SetRepeat(r) { this.repeat = r; }
+  SetPlaybackVolume(v) { this.volume = v; }
+  Play() { if (this.type === "MoviePanel") moviesPlayed.push({ url: this.movie, src: this.attrs.src, volume: this.volume, panel: this }); }
 }
+const moviesPlayed = [];
 
 function runDue() {
   const due = scheduled.filter(s => s.due <= wallNow + 1e-9);
@@ -68,7 +74,7 @@ function runDue() {
 function dollar(ctxPanel) {
   return {
     GetContextPanel: () => ctxPanel,
-    CreatePanel: (t, p, id) => new Panel(t, p, id),
+    CreatePanel: (t, p, id, props) => { const x = new Panel(t, p, id); if (props) Object.assign(x.attrs, props); return x; },
     Schedule: (d, fn) => { scheduled.push({ due: wallNow + d, fn }); return scheduled.length; },
     Msg: (m) => msgs.push(String(m)),
     Localize: (s) => ({ "#npc_dota_hero_axe": "Axe", "#npc_dota_hero_lina": "Lina",
@@ -149,6 +155,7 @@ const Entities = {
   GetAbsOrigin: (e) => [ents[e].x, ents[e].y, 128],
   GetHealthPercent: (e) => ents[e].hpPct,
   GetHealth: (e) => ents[e].hp,
+  GetMaxHealth: (e) => ents[e].maxHp || Math.round(ents[e].hp * 100 / (ents[e].hpPct || 100)),
   GetMana: (e) => ents[e].mp,
   IsEnemy: (e) => ents[e].team !== localTeam,
   IsRealHero: (e) => !!ents[e].hero,
@@ -228,7 +235,8 @@ function makeSandbox(ctxPanel) {
     },
     Players: {
       GetLocalPlayer: () => (apiMode === "normal" ? 0 : -1),
-      GetPlayerHeroEntityIndex: () => (apiMode === "normal" && heroApi === "normal" ? heroEnt : -1),
+      // у чужих героев свои номера: 3000 + номер игрока
+      GetPlayerHeroEntityIndex: (pid) => (apiMode === "normal" && heroApi === "normal" ? (pid > 0 ? 3000 + pid : heroEnt) : -1),
       GetLocalPlayerPortraitUnit: () => (portraitUnit !== null ? portraitUnit : heroApi === "normal" ? heroEnt : 201),
       GetPlayerName: (pid) => ({ 5: "AxePlayer", 6: "LinaPlayer" })[pid] || "Player" + pid,
       GetPlayerSelectedHero: (pid) => heroByPid[pid] || "",
@@ -474,6 +482,54 @@ assert.deepStrictEqual([...bars.map(q => q.name.text)].sort(), ["BKB", "ТП"], 
 // ТП закончился (Axe всё ещё на виду и двигается)
 runWall(3, () => { ents[101].x += 3; });
 assert.deepStrictEqual([...barsShown().map(q => q.name.text)], ["BKB"], "полоска ТП исчезла, когда ТП закончился");
+// Eul на Axe: полоска крупнее и стоит на месте, хотя Axe двигается
+buffs[101].push({ name: "modifier_eul_cyclone", dur: 2.5, end: wallNow + 2.5 });
+runWall(0.3, () => { ents[101].x += 3; });
+const eulBar = () => barsShown().find(q => q.name.text === "Eul" || /^Eul · /.test(q.name.text));
+assert.ok(eulBar(), "полоска Eul: " + barsShown().map(q => q.name.text));
+assert.strictEqual(eulBar().inner.style.uiScale, "145%", "Eul крупнее");
+const eul1 = posOf(eulBar().o);
+const eulX = w2sX(ents[101].x, 0, 328) / 1.5;
+assert.ok(Math.abs(eul1[0] + 116 * 1.45 / 2 - eulX) < 15, "Eul по центру над Axe: " + eul1 + " / " + eulX);
+runWall(0.5, () => { ents[101].x += 40; });
+assert.deepStrictEqual(posOf(eulBar().o), eul1, "Eul не двигается вместе с героем");
+S().world.eulPos = "screen"; runWall(0.2, () => { ents[101].x += 3; });
+const eul2 = posOf(eulBar().o);
+assert.ok(Math.abs(eul2[0] - (960 - 116 * 1.45 / 2)) < 1 && Math.abs(eul2[1] - 1080 * 0.26) < 1, "Eul по центру экрана: " + eul2);
+assert.strictEqual(eulBar().name.text, "Eul · Axe", "по центру экрана — с именем героя");
+S().world.eulPos = "hero"; S().world.eulBig = false; runWall(0.2, () => { ents[101].x += 3; });
+assert.strictEqual(eulBar().inner.style.uiScale, "100%", "без «крупно» — обычная полоска");
+const eul3 = posOf(eulBar().o)[0];
+runWall(0.2, () => { ents[101].x += 40; });
+assert.ok(posOf(eulBar().o)[0] > eul3 + 20, "обычная полоска едет с героем");
+S().world.eulBig = true;
+buffs[101] = buffs[101].filter(b => b.name !== "modifier_eul_cyclone");
+// «Добей» в кастомке: HP из Entities
+ents[101].maxHp = 1000; ents[101].hp = 120;
+runWall(0.3, () => { ents[101].x += 3; });
+assert.strictEqual(DH._lethal().shown, 1, "Axe со 120 HP помечен");
+ents[101].hp = 1000;
+runWall(0.3, () => { ents[101].x += 3; });
+assert.strictEqual(DH._lethal().shown, 0);
+// свой ТП в кастомке: место — по курсору в момент начала, над своим героем полоски ТП нет
+S().world.self = true; screenWorld = true;
+cursor[0] = 2160; cursor[1] = 405;
+buffs[5] = [{ name: "modifier_teleporting", dur: 3, end: wallNow + 3 }];
+runWall(0.3, () => { ents[101].x += 3; });
+assert.ok(DH._tpd().active && DH._tpd().how === "курсор", "свой ТП в кастомке: " + JSON.stringify(DH._tpd().dest));
+assert.ok(!barsShown().some(q => q.name.text === "ТП"), "над своим героем ТП не показываем: он в точке телепорта");
+assert.ok(hud.FindChildTraverse("DotaHelperTpBar").style.opacity === "1", "полоска «ТП сюда» на экране");
+assert.ok(DH._tpd().rem > 2 && DH._tpd().rem <= 3, "время из эффекта: " + DH._tpd().rem);
+buffs[5] = []; cursor[0] = -1; cursor[1] = -1; S().world.self = false; screenWorld = false;
+runWall(0.2);
+assert.ok(!DH._tpd().active, "ТП закончился");
+// эффект вокруг героя в кастомке: позиция из Entities
+S().hero.aura = "orbs";
+stepOnce();
+assert.strictEqual(DH._aura().shown, 15);
+const ad = posOf(DH._aura().dots[0]);
+assert.ok(Math.abs(ad[0] - w2sX(ents[5].x, ents[5].y, 128) / 1.5) < 70, "сферы у своего героя: " + ad);
+S().hero.aura = "off"; stepOnce();
 S().world.on = false; stepOnce();
 assert.strictEqual(barsShown().length, 0, "полоски выключаются");
 S().world.on = true;
@@ -1202,6 +1258,11 @@ runWall(0.3);
   const tpP = abilityPanel(lower, "inventory_tpscroll_slot", "item_tpscroll", [], true);
   tpP.charges.text = "2";
   abilityPanel(lower, "inventory_neutral_slot", "", ["no_item"], true);
+  // своя полоска канала (ТП, заклинания): скрыта, пока канала нет
+  const chanBar = new Panel("DOTAChannelBar", W9.hud, "ChannelBar");
+  chanBar.classes.add("Hidden");
+  const chanBox = new Panel("Panel", chanBar, "ChannelProgressContainer"); chanBox.w = 300;
+  const chanFill = new Panel("Panel", chanBox, "ChannelBarProgress"); chanFill.w = 0;
   const hm = new Panel("DOTAHealthMana", lower, "health_mana");
   const hpLabel = new Panel("Label", hm, "HealthLabel");
   hpLabel.text = "640 / 1000";
@@ -1217,8 +1278,11 @@ runWall(0.3);
     const rt = new Panel("Panel", sl, "RespawnTimer");
     slot[pid] = { sl, wrap, label: new Panel("Label", rt, "RespawnTimerLabel") };
   }
-  // полоски здоровья над героями: где-то в окне, не в HUD
-  const hbRoot = new Panel("DOTAHUDHeroHealthBars", W9.win, "");
+  // полоски здоровья над героями: где-то в окне, не в HUD, и за тысячами других панелей
+  // (раньше поиск останавливался на 6000 панелях)
+  const filler = new Panel("Panel", W9.win, "DashboardMock");
+  for (let i = 0; i < 70; i++) { const f = new Panel("Panel", filler, ""); for (let j = 0; j < 100; j++) new Panel("Label", f, ""); }
+  const hbRoot = new Panel("DOTAHUDHeroHealthBars", new Panel("Panel", new Panel("Panel", W9.win, "Overlay"), ""), "");
   function healthBar(name, cls, x, y, hp, max) {
     const b = new Panel("Panel", hbRoot, "");
     ["HeroHealthBar"].concat(cls).forEach(c => b.classes.add(c));
@@ -1278,6 +1342,7 @@ runWall(0.3);
   // полоски над героями: Axe на экране, своя позиция из своей полоски
   const hb = DH9._hb();
   assert.ok(hb.root === hbRoot, "панель полосок найдена");
+  assert.ok(hb.scanned > 7000, "поиск прошёл больше 7000 панелей: " + hb.scanned);
   assert.strictEqual(hb.bars.length, 2, "видно 2 полоски (Lina скрыта): " + hb.bars.length);
   assert.strictEqual(hb.bars.find(b => b.enemy).pid, 5, "полоска врага сопоставлена с Axe по имени игрока");
   const ax = () => DH9._enemies().p5;
@@ -1307,6 +1372,124 @@ runWall(0.3);
   step9(16);
   assert.strictEqual(ax().why, "ушёл с экрана", "прыжок камеры — не туман");
   camPos = [0, 0, 0];
+
+  // «Добей»: у видимого Axe мало HP — красная метка с числом HP и карточка
+  const axeHp = axeBar.FindChildTraverse("HPBar");
+  const shownText = (t) => allPanels.some(p => p.valid && p.type === "Label" && p.text === t && isInside(p, W9.hud) &&
+    p.parent.style.opacity !== "0" && p.style.opacity !== "0");
+  axeBar.classes.delete("Hidden");
+  S9.enemies.lethalNote = true;
+  axeHp.value = 180;
+  step9(16.3);
+  assert.strictEqual(DH9._lethal().shown, 1, "Axe с 180 HP помечен");
+  assert.ok(shownText("ДОБЕЙ") && shownText("180 HP"), "метка «ДОБЕЙ» и HP");
+  assert.ok(has9(/^lethal_p5 Добей: Axe$/), "карточка «Добей»: " + [...cards9].filter(k => /lethal/.test(k)).join("|"));
+  axeHp.value = 820;
+  step9(16.5);
+  assert.strictEqual(DH9._lethal().shown, 0, "HP выше порога — метки нет");
+  // порог в процентах: 300 из 1300 — это 23 %
+  S9.enemies.lethalHp = 0; axeHp.value = 300;
+  step9(16.7);
+  assert.strictEqual(DH9._lethal().shown, 1, "23 % ≤ 25 %");
+  S9.enemies.lethalPct = 20;
+  step9(16.9);
+  assert.strictEqual(DH9._lethal().shown, 0, "23 % > 20 %");
+  S9.enemies.lethal = false; S9.enemies.lethalPct = 5;
+  step9(17.0);
+  assert.strictEqual(DH9._lethal().shown, 0, "выключено");
+  Object.assign(S9.enemies, { lethal: true, lethalPct: 25, lethalHp: 250, lethalNote: false });
+  axeHp.value = 820;
+
+  // рамки вокруг полосок: видно, чья полоска и как её узнали
+  S9.enemies.debugBars = true;
+  step9(17.2);
+  const dbgText = () => allPanels.filter(p => p.valid && p.type === "Label" && /→/.test(p.text) && isInside(p, W9.hud) && p.style.opacity === "1").map(p => p.text);
+  assert.ok(dbgText().includes("враг «AxePlayer» → Axe (ник)"), "рамка Axe: " + dbgText().join(" | "));
+  assert.ok(dbgText().some(t => /^ты → .+ \(твоя\)$/.test(t)), "рамка своей полоски: " + dbgText().join(" | "));
+  // ник с другим регистром, пробелами и невидимым символом — всё равно Lina
+  const linaName = linaBar.FindChildTraverse("NameLabel");
+  linaName.text = "  linaplayer\u200b ";
+  linaBar.classes.delete("Hidden");
+  step9(17.4);
+  assert.strictEqual(DH9._hb().bars.find(b => b.name === "linaplayer\u200b").pid, 6, "ник без регистра и пробелов");
+  linaBar.classes.add("Hidden"); linaName.text = "LinaPlayer";
+  // полоска без ника: узнаём, когда ты выделил этого врага (портрет показывает его героя)
+  const zuusBar = healthBar("", ["EnemyTeam"], 1600, 650, 400, 900);
+  step9(17.6);
+  const zb = () => DH9._hb().bars.find(b => b.p === zuusBar);
+  assert.strictEqual(zb().pid, -1, "без ника и выделения полоска не узнана");
+  assert.ok(dbgText().includes("враг → не узнан"), "рамка неузнанной полоски: " + dbgText().join(" | "));
+  portraitUnit = 3007;
+  step9(17.8);
+  assert.strictEqual(zb().pid, 7, "узнали по выделению");
+  assert.strictEqual(zb().how, "выделение");
+  portraitUnit = null;
+  step9(18.0);
+  assert.strictEqual(zb().pid, 7, "полоску запомнили");
+  assert.ok(DH9._enemies().p7.seen, "Zeus виден по своей полоске");
+  zuusBar.classes.add("Hidden");
+  S9.enemies.debugBars = false;
+  // Axe снова уходит с экрана прыжком камеры, как было до этих проверок
+  camPos = [5000, 5000, 0];
+  axeBar.classes.add("Hidden");
+  step9(18.2);
+  camPos = [0, 0, 0];
+  assert.strictEqual(ax().why, "ушёл с экрана");
+  assert.strictEqual(DH9._dbg().shown, 0, "рамки выключены");
+
+  // эффект вокруг своего героя: позиция — по своей полоске
+  const auraVisible = () => DH9._aura().dots.filter(d => d.valid && parseFloat(d.style.opacity) > 0).length;
+  S9.hero.aura = "orbs"; S9.hero.auraCount = 3;
+  step9(18.3);
+  assert.strictEqual(DH9._aura().shown, 15, "3 сферы по 5 точек");
+  assert.ok(auraVisible() >= 12, "сферы видны: " + auraVisible());
+  const dp = posOf(DH9._aura().dots[0]);
+  const meLoc = [(2100 + 105) / 1.5, (1180 + 105) / 1.5];
+  assert.ok(Math.abs(dp[0] - meLoc[0]) < 80 && dp[1] > meLoc[1] - 40 && dp[1] < meLoc[1] + 100, "сфера возле своего героя: " + dp + " / " + meLoc);
+  S9.hero.aura = "ring"; step9(18.4); assert.strictEqual(DH9._aura().shown, 28, "кольцо");
+  S9.hero.aura = "halo"; step9(18.5); assert.strictEqual(DH9._aura().shown, 16, "нимб");
+  S9.hero.aura = "fireflies"; step9(18.6); assert.strictEqual(DH9._aura().shown, 14, "светлячки");
+  myBar.classes.add("Hidden");
+  step9(18.7);
+  assert.strictEqual(DH9._aura().shown, 0, "своей полоски нет (мёртв или не на экране) — эффекта нет");
+  myBar.classes.delete("Hidden");
+  S9.hero.aura = "off";
+  step9(18.8);
+  assert.strictEqual(auraVisible(), 0, "выключен — точки скрыты");
+
+  // свой ТП: выбрал цель (у ячейки ТП класс is_active) и кликнул по земле; потом пошёл канал
+  const T9 = () => DH9._tpd();
+  const tpVis = (id) => { const p = W9.hud.FindChildTraverse(id); return !!p && p.style.opacity === "1"; };
+  tpP.p.classes.add("is_active");
+  cursor[0] = 2160; cursor[1] = 405;                         // правый верх экрана
+  step9(18.9);
+  mouse[0] = true; step9(19.0); mouse[0] = false;
+  tpP.p.classes.delete("is_active");
+  assert.ok(T9().dest && T9().how === "клик" && T9().dest[3] === "земля", "место ТП по клику: " + JSON.stringify(T9().dest));
+  assert.ok(Math.abs(T9().dest[0] - 4000) < 1 && Math.abs(T9().dest[1] - 4000) < 1, "клик в точке мира 4000 4000");
+  tpP.p.classes.add("in_cooldown"); chanBar.classes.delete("Hidden"); chanFill.w = 30;
+  step9(19.3);
+  assert.ok(T9().active, "ТП идёт");
+  assert.ok(tpVis("DotaHelperTpDest"), "кольцо на миникарте");
+  assert.ok(tpVis("DotaHelperTpBar"), "полоска «ТП сюда» на земле");
+  chanFill.w = 150;
+  step9(19.6);
+  assert.ok(T9().rem > 0 && T9().rem < 3, "осталось меньше 3 с: " + T9().rem);
+  chanBar.classes.add("Hidden");
+  step9(19.7);
+  assert.ok(!T9().active && !tpVis("DotaHelperTpDest") && !tpVis("DotaHelperTpBar"), "ТП закончился — меток нет");
+  tpP.p.classes.delete("in_cooldown");
+  // быстрое применение: клика нет, курсор на миникарте в момент начала ТП
+  cursor[0] = 30 + 150; cursor[1] = 1290 + 150;              // центр миникарты
+  step9(19.8);
+  tpP.p.classes.add("in_cooldown"); chanBar.classes.delete("Hidden"); chanFill.w = 10;
+  step9(19.9);
+  assert.ok(T9().active && T9().how === "курсор" && T9().dest[3] === "миникарта", "место ТП по курсору на миникарте: " + JSON.stringify(T9().dest));
+  const b9 = DH9._bounds();
+  assert.ok(Math.abs(T9().dest[0] - (b9.minX + b9.maxX) / 2) < 50 && Math.abs(T9().dest[1] - (b9.minY + b9.maxY) / 2) < 50, "центр миникарты — центр карты");
+  chanBar.classes.add("Hidden"); tpP.p.classes.delete("in_cooldown");
+  cursor[0] = -1; cursor[1] = -1;
+  step9(19.95);
 
   // свой герой по нижней панели: ульта (API), BKB откатился, Мидас, ТП, очко навыка, малое HP
   step9(20);
@@ -1408,7 +1591,7 @@ runWall(0.3);
   assert.ok(/верхняя панель: слотов 10 · мёртвых 0 · ульта \(API\) нет/.test(home9), "строка про верхнюю панель");
   assert.ok(/нижняя панель: способностей 4 \(ульта juggernaut_omni_slash\) · предметов 2 · ТП нет · HP 640\/1000/.test(home9),
     "строка про нижнюю панель:\n" + home9.split("\n").filter(t => /^нижняя/.test(t)).join("\n"));
-  assert.ok(/полоски над героями: панель найдена · видно 1 \(врагов 0\)/.test(home9), "строка про полоски");
+  assert.ok(/полоски над героями: панель найдена · всего \d+ · видно 1 \(врагов 0\)/.test(home9), "строка про полоски: " + home9.split("\n").filter(t => /^полоски/.test(t)).join(""));
   assert.ok(/из нижней панели HUD/.test(home9), "«Данные героя» на главной");
   // значения справа не обрезаются: ширина по остатку строки, перенос строк
   const kvVal = allPanels.find(p => p.valid && p.type === "Label" && p.text === "из нижней панели HUD" && isInside(p, W9.hud));
@@ -1427,6 +1610,56 @@ runWall(0.3);
   sounds.length = 0;
   W9.hud.FindChildTraverse("DotaHelperSndDeath").events.onactivate();
   assert.ok(sounds.includes("ui.death_stinger"), "кнопка «Смерть» проигрывает звук смерти");
+  // любой звук в любом списке: свой звук мода на смерть проигрывается видео-панелью
+  W9.hud.FindChildTraverse("DHc_hero_deathSound").events.onactivate();
+  runWall(0.1);
+  const optIds = ["off", "old_god", "subo", "eaolw", "coins", "stinger", "ready", "bell"];
+  optIds.forEach(id => assert.ok(W9.hud.FindChildTraverse("DHopt_" + id), "в списке смерти есть " + id));
+  assert.strictEqual(W9.hud.FindChildTraverse("DHopt_old_god").style.width, "50%", "длинный список в две колонки");
+  moviesPlayed.length = 0; sounds.length = 0;
+  W9.hud.FindChildTraverse("DHopt_old_god").events.onactivate();
+  runWall(0.1);
+  assert.strictEqual(S9.hero.deathSound, "old_god");
+  assert.strictEqual(moviesPlayed.length, 1, "свой звук проигран один раз");
+  assert.strictEqual(moviesPlayed[0].url, "file://{resources}/videos/dota_helper/old_god.webm");
+  assert.strictEqual(moviesPlayed[0].src, moviesPlayed[0].url, "src задан при создании панели");
+  assert.strictEqual(moviesPlayed[0].volume, 1);
+  assert.deepStrictEqual(sounds.filter(n => n !== "General.ButtonClick"), [], "свой звук не идёт через EmitSound");
+  const mp = moviesPlayed[0].panel;
+  assert.ok(mp.valid && mp.style.visibility !== "collapse" && parseFloat(mp.style.opacity) > 0 && mp.style.width === "2px", "панель звука не скрыта, но не видна");
+  // громкость своих звуков
+  S9.hero.soundVol = 40;
+  W9.hud.FindChildTraverse("DotaHelperSndDeath").events.onactivate();
+  assert.strictEqual(moviesPlayed.length, 2);
+  assert.strictEqual(moviesPlayed[1].volume, 0.4);
+  // старые панели звука удаляются, когда звук доиграл
+  runWall(16);
+  W9.hud.FindChildTraverse("DotaHelperSndDeath").events.onactivate();
+  assert.ok(!mp.valid, "старая панель звука удалена");
+  // убийство тоже может звучать своим звуком
+  S9.hero.killSound = "subo"; moviesPlayed.length = 0;
+  DH9._onKill(1);
+  assert.deepStrictEqual(moviesPlayed.map(m => m.url), ["file://{resources}/videos/dota_helper/subo.webm"], "звук убийства свой");
+  S9.hero.soundVol = 100;
+  // окно «Враги» можно выключить: крестиком в заголовке и выключателем во вкладке «Враги»
+  const missOuter = () => W9.hud.FindChildTraverse("DotaHelperEl_missing");
+  DH9._toggleMenu();
+  runWall(0.2);
+  assert.strictEqual(missOuter().style.visibility, "visible", "окно «Враги» на экране");
+  W9.hud.FindChildTraverse("DotaHelperMissingClose").events.onactivate();
+  runWall(0.3);
+  assert.strictEqual(S9.enemies.list, false, "крестик выключает окно");
+  assert.strictEqual(missOuter().style.visibility, "collapse", "окно скрыто");
+  assert.ok(DH9._cards().some(c => c.key === "misshide"), "карточка, как вернуть окно");
+  DH9._toggleMenu();
+  W9.hud.FindChildTraverse("DotaHelperTab_enemies").events.onactivate();
+  runWall(0.2);
+  W9.hud.FindChildTraverse("DHc_enemies_list").events.onactivate();
+  runWall(0.3);
+  assert.strictEqual(S9.enemies.list, true, "выключатель во вкладке «Враги» возвращает окно");
+  DH9._toggleMenu();
+  runWall(0.3);
+  assert.strictEqual(missOuter().style.visibility, "visible");
   DH9._toggleMenu();
 
   Object.assign(Entities, saveEnt9);

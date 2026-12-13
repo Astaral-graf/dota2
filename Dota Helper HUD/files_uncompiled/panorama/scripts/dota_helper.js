@@ -1,7 +1,8 @@
 "use strict";
-// Dota Helper HUD v3.4.0: меню в стиле чит-меню, таймеры, оповещения, окна, которые можно
+// Dota Helper HUD v3.5.0: меню в стиле чит-меню, таймеры, оповещения, окна, которые можно
 // перетаскивать мышью, окно врагов (уровень, таймер возрождения), звуки убийства, смерти и
-// возрождения, полоски над героями, трейлы курсора, последнее место врагов на миникарте.
+// возрождения (и свои звуки мода), полоски над героями, метка «Добей» над врагом с малым HP,
+// место своего ТП, эффект вокруг своего героя, трейлы курсора, последнее место врагов на миникарте.
 //
 // Что скрипт НЕ делает: не нажимает клавиши, не отдаёт приказы, не читает память игры.
 // Про врагов он знает только то, что игра уже показала тебе на экране: пока враг в тумане,
@@ -9,7 +10,7 @@
 // последним, и считает секунды. Дополнительно он сверяет координаты с радиусом обзора
 // союзников и не записывает точку, которую союзники видеть не могли.
 
-var DH_VERSION = "3.4.0";
+var DH_VERSION = "3.5.0";
 // Номер последней версии на GitHub. Из игры мод только сверяет номер: менять файлы на диске
 // Panorama не умеет. Сам мод обновляет файл «Обновить мод.bat» в папке мода.
 var DH_UPDATE_URL = "https://raw.githubusercontent.com/Astaral-graf/dota2/main/Dota%20Helper%20HUD/version.txt";
@@ -32,7 +33,9 @@ var DH_DEFAULTS = {
   roshan: { on: true },
   world: {                     // полоски над героями
     on: true, enemies: true, allies: true, self: false, tp: true, items: true, runes: true, size: 100,
-    hpNum: true                // число HP над полосками игры (обычный матч)
+    hpNum: true,               // число HP над полосками игры (обычный матч)
+    eulBig: true, eulPos: "hero",   // Eul и Wind Waker: крупно, неподвижно, над героем или по центру экрана
+    tpDest: true               // куда ты телепортируешься: метка на миникарте и на земле
   },
   fx: {
     trail: "ribbon", trailLen: 18, trailSize: 12, trailColor: "#5b8cff", trailRainbow: false, trailGlow: true,
@@ -49,12 +52,14 @@ var DH_DEFAULTS = {
   hero: {
     lowHp: 30, ult: true, items: true, itemMinCd: 25, midas: true,
     tp: true, tpEvery: 60, skillPoints: true, death: true, lhGoal: 50,
-    killSound: "coins", deathSound: "stinger", respawnSound: "ready", respawnNote: false
+    killSound: "coins", deathSound: "stinger", respawnSound: "ready", respawnNote: false, soundVol: 100,
+    aura: "off", auraColor: "#00d1ff", auraRainbow: false, auraCount: 3, auraSize: 100, auraY: 0   // эффект вокруг своего героя
   },
   enemies: {
     lastSeen: true, counter: true, forget: 180, iconSize: 26, opacity: 70,
-    list: true, listMode: "all", mia: false, miaSec: 8, debug: false,
-    advantage: true, lvl6: true, respawnNote: false
+    list: true, listMode: "all", mia: false, miaSec: 8, debug: false, debugBars: false,
+    advantage: true, lvl6: true, respawnNote: false,
+    lethal: true, lethalPct: 25, lethalHp: 250, lethalNote: false   // «Добей»: враг на виду с малым HP
   },
   map: { scaleX: 100, scaleY: 100, offX: 0, offY: 0, calibrate: false },
   accept: { on: true, delay: 3 }
@@ -108,13 +113,19 @@ var DH = (function () {
     rune: "ui.npe_objective_given", pull: "Tutorial.TaskProgress", roshan: "General.PingAttack",
     soft: "ui_team_select_pick_team", now: "General.PingAttack", click: "General.ButtonClick"
   };
-  // звуки убийства, смерти и возрождения: [id, подпись, звуковое событие Dota]
-  var KILL_SOUNDS = [["off", "Выкл", ""], ["coins", "Монеты", "General.Coins"], ["bounty", "Награда", "UI.Bounty.Claimed"],
-    ["badge", "Значок", "ui.badge_levelup"], ["trophy", "Трофей", "ui.trophy_levelup"], ["fanfare", "Фанфары", "General.CompendiumLevelUp"]];
-  var DEATH_SOUNDS = [["off", "Выкл", ""], ["stinger", "Траурный аккорд", "ui.death_stinger"], ["warning", "Тревога", "ui.boss_warning"],
-    ["no", "Отказ", "ui.ready_check.no"]];
-  var RESPAWN_SOUNDS = [["off", "Выкл", ""], ["ready", "Матч готов", "Stinger.MatchReady"], ["yes", "Готов", "ui.ready_check.yes"],
+  // Звуки убийства, смерти и возрождения: один список на все три случая, любой звук можно поставить куда угодно.
+  // [id, подпись, звук]. Звук — событие Dota для Game.EmitSound или "movie:имя" для своего звука.
+  // Свои звуки лежат в моде в files/panorama/videos/dota_helper/<имя>.webm: Minify кладёт папку files
+  // в VPK как есть. Panorama проигрывает свои файлы со звуком только как видео, поэтому это webm
+  // с картинкой 16x16, которую не видно (см. playMovie).
+  var ALL_SOUNDS = [["off", "Выкл", ""],
+    ["old_god", "Свой: старый бог здесь", "movie:old_god"], ["subo", "Свой: субо кимпинтяо", "movie:subo"], ["eaolw", "Свой: звук 3", "movie:eaolw"],
+    ["coins", "Монеты", "General.Coins"], ["bounty", "Награда", "UI.Bounty.Claimed"], ["badge", "Значок", "ui.badge_levelup"],
+    ["trophy", "Трофей", "ui.trophy_levelup"], ["fanfare", "Фанфары", "General.CompendiumLevelUp"],
+    ["stinger", "Траурный аккорд", "ui.death_stinger"], ["warning", "Тревога", "ui.boss_warning"], ["no", "Отказ", "ui.ready_check.no"],
+    ["ready", "Матч готов", "Stinger.MatchReady"], ["yes", "Готов", "ui.ready_check.yes"],
     ["returned", "Герой вернулся", "General.PingHeroReturned"], ["bell", "Звоночек", "General.CompendiumLevelUpMinor"]];
+  var MOVIE_DIR = "file://{resources}/videos/dota_helper/";
   var TRAILS = [["off", "Выкл"], ["comet", "Комета"], ["neon", "Неон"], ["ribbon", "Лента"], ["rainbow", "Радужная лента"],
     ["spring", "Пружинка"], ["ring", "Кольцо"], ["fairy", "Пыльца фей"], ["bubbles", "Пузыри"], ["snow", "Снег"], ["sparks", "Искры"]];
   // [имя для bind в консоли, подпись, имя клавиши Panorama]
@@ -522,11 +533,43 @@ var DH = (function () {
     var name = SOUNDS[kind];
     if (name) { try { Game.EmitSound(name); } catch (e) { logErr("sound", e); } }
   }
-  function choiceSound(list, id) { for (var i = 0; i < list.length; i++) if (list[i][0] === id) return list[i][2]; return ""; }
-  function playChoice(list, id, force) {
-    var name = choiceSound(list, id);
+  function choiceSound(id) { for (var i = 0; i < ALL_SOUNDS.length; i++) if (ALL_SOUNDS[i][0] === id) return ALL_SOUNDS[i][2]; return ""; }
+  function playChoice(id, force) {
+    var name = choiceSound(id);
     if (!name || (!S.sound && !force)) return;
+    if (name.indexOf("movie:") === 0) { playMovie(name.substr(6)); return; }
     try { Game.EmitSound(name); } catch (e) { logErr("sound", e); }
+  }
+  // Свой звук: видео-панель 2x2 точки в углу, почти прозрачная. Не скрываем через collapse и не
+  // ставим прозрачность 0: скрытую панель Panorama может не проигрывать. Каждый раз новая панель,
+  // чтобы звуки не обрывали друг друга; старые удаляются, когда звук точно доиграл.
+  var MOV = { list: [], n: 0 };
+  function playMovie(file) {
+    var host = L.fx || root;
+    if (!host) return;
+    var now = wall();
+    MOV.list = MOV.list.filter(function (m) {
+      var ok = safe(function () { return m.p.IsValid(); }, true);
+      if (ok && m.until > now) return true;
+      if (ok) safe(function () { m.p.DeleteAsync(0); });
+      return false;
+    });
+    var url = MOVIE_DIR + file + ".webm";
+    var id = "DotaHelperSound" + (MOV.n++ % 8);
+    // свойства при создании, как у Valve; если эта версия Panorama так не умеет — без них, видео задаст SetMovie
+    var p = safe(function () {
+      return $.CreatePanel("MoviePanel", host, id, { src: url, controls: "none", autoplay: "off", repeat: "false", hittest: "false" });
+    }, null) || safe(function () { return $.CreatePanel("MoviePanel", host, id); }, null);
+    if (!p) { logErr("sound", "MoviePanel"); return; }
+    p.hittest = false;
+    apply(p, { width: "2px", height: "2px", opacity: "0.02", position: "0px 0px 0px" });
+    try {
+      if (has(p, "SetRepeat")) p.SetRepeat(false);
+      if (has(p, "SetMovie")) p.SetMovie(url);
+      if (has(p, "SetPlaybackVolume")) p.SetPlaybackVolume(clamp(S.hero.soundVol, 0, 100) / 100);
+      p.Play();
+    } catch (e) { logErr("sound", e); }
+    MOV.list.push({ p: p, until: now + 15 });
   }
 
   // Свой игрок и герой.
@@ -1244,6 +1287,17 @@ var DH = (function () {
   function buildMissingWin() {
     var w = frame(elOuter("missing"), "DotaHelperMissing", 250, "ВРАГИ");
     L.mw = w;
+    // крестик: скрыть окно (вернуть — меню → Враги)
+    var x = btn(w.head, "DotaHelperMissingClose", { width: "20px", height: "20px", borderRadius: "6px", marginLeft: "8px",
+      verticalAlign: "center", backgroundColor: "#ffffff0a" }, function () {
+      setP("enemies.list", false);
+      changed();
+      note("misshide", "Окно «Враги» скрыто", "Вернуть: меню → Враги → «Окно «Враги»»", T.sub, 4, "");
+    }, { hint: "Скрыть окно «Враги»" });
+    x.style.opacity = "0.75";
+    var xi = mk("Panel", x, "", { width: "100%", height: "100%", transform: "scaleX(0.7) scaleY(0.7)" });
+    cross(xi, T.sub);
+    L.mwClose = x;
     var list = mk("Panel", w.f, "", { width: "100%", flowChildren: "down", padding: "4px 0px 6px 0px" });
     L.miss = [];
     for (var j = 0; j < 5; j++) {
@@ -1576,14 +1630,14 @@ var DH = (function () {
     var now = wall();
     H.multi = (now - H.lastKillW < 18) ? H.multi + n : n;
     H.lastKillW = now;
-    playChoice(KILL_SOUNDS, S.hero.killSound);
+    playChoice(S.hero.killSound);
     if (!S.fx.killFx) return;
     flash("#ffca28", 1.1, 1);
     centerFx(MULTI[clamp(H.multi, 1, MULTI.length) - 1], "#ffca28", 1.4, 72, H.multi > 1 ? "серия убийств" : "");
   }
 
   function onDeath(clock, lp) {
-    playChoice(DEATH_SOUNDS, S.hero.deathSound);
+    playChoice(S.hero.deathSound);
     if (S.fx.deathFx) flash("#607d8b", 1.4, 0.9);
     if (!S.hero.death) return;
     var bb = safe(function () { return Players.CanPlayerBuyback(lp); }, null);
@@ -1594,7 +1648,7 @@ var DH = (function () {
   }
 
   function onRespawn(clock) {
-    playChoice(RESPAWN_SOUNDS, S.hero.respawnSound);
+    playChoice(S.hero.respawnSound);
     if (S.fx.deathFx) flash("#69f0ae", 0.9, 0.6);
     if (S.hero.respawnNote) note("respawn@" + Math.round(clock), "Ты возродился", "", "#69f0ae", 3, "");
   }
@@ -2052,26 +2106,45 @@ var DH = (function () {
   }
 
   // ---- полоски здоровья над героями (если это панели Panorama) ----
-  // Ищем панель DOTAHUDHeroHealthBars во всём дереве окна: сначала раз в 3 с, потом раз в 30 с.
-  // Её создаёт сама игра; в hud_reborn.xml её нет, и в каком матче она есть, заранее не известно.
-  var HB = { root: null, at: -99, tries: 0, scanned: 0, bars: [], seen: 0 };
+  // Ищем панель DOTAHUDHeroHealthBars. Её создаёт сама игра; в hud_reborn.xml её нет, и в каком матче
+  // она есть, заранее не известно. Поиск идёт по кускам (2500 панелей за шаг, чтобы не было рывков):
+  // сначала внутри HUD, потом во всём окне, где ещё и главное меню на десятки тысяч панелей.
+  // Не нашли — повтор через 3 с, потом раз в 30 с и раз в 2 минуты.
+  var HB = { root: null, at: -99, tries: 0, scanned: 0, bars: [], q: null, qi: 0, phase: 0, skip: null, pmap: [], all: 0, how: {} };
+  var HB_STEP = 2500, HB_MAX = 120000;
   function findHealthBars() {
     if (HB.root && safe(function () { return HB.root.IsValid(); }, false)) return HB.root;
     HB.root = null;
     var now = wall();
-    if (now - HB.at < (HB.tries < 5 ? 3 : (HB.tries < 15 ? 30 : 120))) return null;
-    HB.at = now;
-    HB.tries++;
-    var q = [topPanel()], i = 0;
-    while (i < q.length && i < 6000) {
-      var p = q[i++];
-      if (p === root) continue;                       // свои панели не смотрим
-      if (safe(function () { return p.paneltype; }, "") === "DOTAHUDHeroHealthBars") { HB.root = p; break; }
-      var ch = kids(p);
-      for (var j = 0; j < ch.length; j++) q.push(ch[j]);
+    if (!HB.q) {
+      if (now - HB.at < (HB.tries < 5 ? 3 : (HB.tries < 15 ? 30 : 120))) return null;
+      HB.at = now;
+      HB.tries++;
+      HB.q = [hud || findHud()]; HB.qi = 0; HB.phase = 0; HB.scanned = 0; HB.skip = null;
     }
-    HB.scanned = i;
-    return HB.root;
+    for (var n = 0; n < HB_STEP; n++) {
+      if (HB.qi >= HB.q.length) {
+        var top = topPanel();
+        if (HB.phase === 0 && top && top !== HB.q[0]) {
+          HB.skip = HB.q[0]; HB.q = [top]; HB.qi = 0; HB.phase = 1;
+          continue;
+        }
+        HB.q = null;
+        return null;
+      }
+      var p = HB.q[HB.qi];
+      HB.q[HB.qi++] = null;                           // обработанное не держим в памяти
+      HB.scanned++;
+      if (!p || p === root || p === HB.skip) continue;   // свои панели и уже просмотренный HUD не смотрим
+      if (safe(function () { return p.paneltype; }, "") === "DOTAHUDHeroHealthBars") {
+        HB.root = p; HB.q = null; HB.pmap = [];
+        return p;
+      }
+      if (HB.scanned > HB_MAX) { HB.q = null; return null; }
+      var ch = kids(p);
+      for (var j = 0; j < ch.length; j++) HB.q.push(ch[j]);
+    }
+    return null;
   }
 
   function barList(r) {
@@ -2082,10 +2155,12 @@ var DH = (function () {
 
   function readBars() {
     HB.bars = [];
+    HB.all = 0;
     var r = findHealthBars();
     if (!r) return;
     var sw = safe(function () { return Game.GetScreenWidth(); }, 0) || 1920, sh = safe(function () { return Game.GetScreenHeight(); }, 0) || 1080;
     barList(r).forEach(function (b) {
+      HB.all++;
       if (hasCls(b, "Hidden") || safe(function () { return b.visible; }, true) === false) return;
       var w = b.actuallayoutwidth, h = b.actuallayoutheight;
       var pos = safe(function () { return b.GetPositionWithinWindow(); }, null);
@@ -2095,25 +2170,61 @@ var DH = (function () {
       var hpb = fct(b, "HPBar");
       var hv = hpb ? safe(function () { return hpb.value; }, null) : null, hm = hpb ? safe(function () { return hpb.max; }, null) : null;
       HB.bars.push({ p: b, x: cx, y: by, top: pos.y, w: w, h: h, enemy: hasCls(b, "EnemyTeam"), local: hasCls(b, "LocalPlayer"),
-        name: textOf(fct(b, "NameLabel")).trim(), hp: typeof hv === "number" ? hv : null, hpMax: typeof hm === "number" ? hm : null,
-        pid: -1 });
+        hl: hasCls(b, "Highlighted"), name: textOf(fct(b, "NameLabel")).trim(), hp: typeof hv === "number" ? hv : null,
+        hpMax: typeof hm === "number" ? hm : null, pid: -1, how: "" });
     });
     matchBars();
   }
 
-  // чей это бар: по имени игрока (Players.GetPlayerName) или героя, только среди своей стороны
+  // имя без регистра, пробелов и невидимых символов
+  function normName(t) { return String(t || "").toLowerCase().replace(/[\s\u200b-\u200f\u2060\ufeff]+/g, ""); }
+  function sameName(a, b) {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    // игра может обрезать длинный ник
+    return a.length >= 4 && b.length >= 4 && (a.indexOf(b) === 0 || b.indexOf(a) === 0);
+  }
+
+  // Чей это бар. По порядку: 1) панель уже узнавали раньше (полоска у героя одна и та же);
+  // 2) по нику (Players.GetPlayerName) или имени героя на полоске; 3) ты выделил врага: портрет
+  // показывает его героя, а на экране одна неопознанная вражеская полоска или одна подсвеченная.
   function matchBars() {
-    var used = {};
+    var used = {}, side = {};
+    R.list.forEach(function (p) { side[p.pid] = p.team !== M.team; });
+    function take(b, pid, how) { b.pid = pid; b.how = how; used[pid] = true; }
+    HB.pmap = HB.pmap.filter(function (m) { return R.by[m.pid] && safe(function () { return m.p.IsValid(); }, false); });
     HB.bars.forEach(function (b) {
-      if (b.local) { b.pid = M.lp; return; }
-      if (!b.name) return;
-      var n = b.name.toLowerCase();
+      if (b.local) { take(b, M.lp, "твоя"); return; }
+      for (var i = 0; i < HB.pmap.length; i++) {
+        var m = HB.pmap[i];
+        if (m.p === b.p && !used[m.pid] && side[m.pid] === b.enemy) { take(b, m.pid, m.how); return; }
+      }
+    });
+    HB.bars.forEach(function (b) {
+      if (b.pid >= 0 || !b.name) return;
+      var n = normName(b.name);
       R.list.forEach(function (p) {
-        if (b.pid >= 0 || used[p.pid] || p.pid === M.lp) return;
-        if ((p.team !== M.team) !== b.enemy) return;
-        if ((p.pname && p.pname.toLowerCase() === n) || (p.name && p.name.toLowerCase() === n)) { b.pid = p.pid; used[p.pid] = true; }
+        if (b.pid >= 0 || used[p.pid] || p.pid === M.lp || side[p.pid] !== b.enemy) return;
+        if (sameName(normName(p.pname), n) || sameName(normName(p.name), n)) { take(b, p.pid, "ник"); remember(b); }
       });
     });
+    var port = safe(function () { return Players.GetLocalPlayerPortraitUnit(); }, -1);
+    if (port > 0) {
+      var who = -1;
+      R.list.forEach(function (p) {
+        if (side[p.pid] && !used[p.pid] && safe(function () { return Players.GetPlayerHeroEntityIndex(p.pid); }, -1) === port) who = p.pid;
+      });
+      if (who >= 0) {
+        var free = HB.bars.filter(function (b) { return b.enemy && b.pid < 0; });
+        var hl = free.filter(function (b) { return b.hl; });
+        var pick = hl.length === 1 ? hl[0] : (free.length === 1 ? free[0] : null);
+        if (pick) { take(pick, who, "выделение"); remember(pick); }
+      }
+    }
+    function remember(b) {
+      HB.pmap = HB.pmap.filter(function (m) { return m.p !== b.p && m.pid !== b.pid; });
+      HB.pmap.push({ p: b.p, pid: b.pid, how: b.how });
+    }
   }
 
   // экранная точка -> точка на земле (координаты мира); null, если игра не ответила
@@ -2211,6 +2322,16 @@ var DH = (function () {
     }
   }
 
+  // вражеские полоски на экране: «ник → герой (как узнали)», чтобы по скриншоту было видно, что не сошлось
+  function barNames() {
+    var en = HB.bars.filter(function (b) { return b.enemy; });
+    if (!en.length) return "";
+    return " · " + en.slice(0, 5).map(function (b) {
+      var p = R.by[b.pid];
+      return "«" + (b.name || "") + "» → " + (p ? p.name + " (" + b.how + ")" : "?");
+    }).join(", ");
+  }
+
   // вкратце для «Проверки API»
   function screenProbe() {
     var lp = M.lp, me = R.by[lp], en = R.list.filter(function (p) { return p.team !== M.team; });
@@ -2230,8 +2351,9 @@ var DH = (function () {
       "нижняя панель: " + (hd ? "способностей " + hd.abil.length + (ua ? " (ульта " + ua.name + (ua.cd ? ", откат" : "") + ")" : "") +
         " · предметов " + hdItems + " · ТП " + (hd.tp ? (hd.tp.name ? "есть" : "нет") : "панели нет") +
         " · HP " + (hd.hpMax ? hd.hp + "/" + hd.hpMax : "?") : "не читалась") + (hudShowsMine(lp) ? "" : " · выбран не твой герой"),
-      "полоски над героями: " + (HB.root ? "панель найдена · видно " + HB.bars.length + " (врагов " +
-        HB.bars.filter(function (b) { return b.enemy; }).length + ")" : "панель не найдена (просмотрено " + HB.scanned + " панелей)") +
+      "полоски над героями: " + (HB.root ? "панель найдена · всего " + HB.all + " · видно " + HB.bars.length + " (врагов " +
+        HB.bars.filter(function (b) { return b.enemy; }).length + ")" + barNames() :
+        "панель не найдена (просмотрено " + HB.scanned + " панелей" + (HB.q ? ", ищу" : "") + ")") +
         " · камера " + xy(cam) + " · центр экрана → " + xy(mid)
     ];
   }
@@ -2266,7 +2388,7 @@ var DH = (function () {
     modifier_rune_regen: ["Регенерация", "#69f0ae", "runes"],
     modifier_rune_shield: ["Щит", "#ffd740", "runes"]
   };
-  var WB = { list: [], pool: [], shown: 0 };
+  var WB = { list: [], pool: [], shown: 0, frozen: {} };
   var WB_W = 116;
 
   function scanWorld(clock) {
@@ -2285,11 +2407,15 @@ var DH = (function () {
         for (var i = 0; i < n; i++) {
           var b = Entities.GetBuff(e, i);
           if (b === undefined || b === null || b < 0) continue;
-          var def = WMODS[Buffs.GetName(e, b)];
+          var mod = Buffs.GetName(e, b), def = WMODS[mod];
           if (!def || !S.world[def[2]]) continue;
+          // свой ТП показываем там, куда телепортируешься (см. tpStep), а не над героем
+          if (mod === "modifier_teleporting" && e === me && TPD.active && TPD.dest) continue;
           var dur = Buffs.GetDuration(e, b), rem = Buffs.GetRemainingTime(e, b);
           if (!(dur > 0) || !(rem > 0)) continue;
-          WB.list.push({ ent: e, idx: k++, name: def[0], color: def[1], dur: dur, rem: rem, at: now, enemy: enemy });
+          var big = S.world.eulBig && (mod === "modifier_eul_cyclone" || mod === "modifier_wind_waker");
+          WB.list.push({ ent: e, idx: big ? 0 : k++, name: def[0], color: def[1], dur: dur, rem: rem, at: now, enemy: enemy,
+            freeze: big, fkey: e + ":" + mod, hero: big ? heroDisplayName(safe(function () { return Entities.GetUnitName(e); }, "")) : "" });
         }
       } catch (err) { logErr("полоски", err); }
     });
@@ -2313,27 +2439,48 @@ var DH = (function () {
   }
 
   function worldStep(now) {
-    var used = 0;
+    var used = 0, keep = {}, nScr = 0;
     if (S.world.on && WB.list.length && M.clock !== null && L.world) {
       var k = clamp(S.world.size, 40, 200) / 100, w = WB_W * k, rs = rootSize();
       WB.list.forEach(function (b) {
         var rem = b.rem - (now - b.at);
         if (rem <= 0 || !isEnt(b.ent)) return;
-        var p = safe(function () { return Entities.GetAbsOrigin(b.ent); }, null);
-        if (!p) return;
-        var z = p[2] + (safe(function () { return Entities.GetHealthBarOffset(b.ent); }, 0) || 200);
-        var sx = safe(function () { return Game.WorldToScreenX(p[0], p[1], z); }, -1);
-        var sy = safe(function () { return Game.WorldToScreenY(p[0], p[1], z); }, -1);
-        if (!(sx >= 0) || !(sy >= 0)) return;
-        var loc = toLocal(sx, sy);
-        var x = loc[0] - w / 2, y = loc[1] - (44 + b.idx * 24) * k;
-        if (x < -w || x > rs[0] || y < -30 || y > rs[1]) return;
+        var kk = k, x, y, fz = b.freeze ? WB.frozen[b.fkey] : null;
+        if (b.freeze) {
+          // Eul и Wind Waker: герой крутится в воздухе, поэтому полоска встаёт один раз и больше не двигается,
+          // крупнее обычной, по центру над героем (или по центру экрана)
+          kk = k * 1.45;
+          keep[b.fkey] = true;
+          if (S.world.eulPos === "screen") {
+            x = rs[0] / 2 - WB_W * kk / 2;
+            y = rs[1] * 0.26 + (nScr++) * 34 * kk;
+          } else {
+            if (!fz) {
+              var p0 = safe(function () { return Entities.GetAbsOrigin(b.ent); }, null);
+              var off0 = safe(function () { return Entities.GetHealthBarOffset(b.ent); }, 0) || 200;
+              var l0 = p0 ? worldToLocal(p0[0], p0[1], p0[2] + off0) : null;
+              if (!l0) return;
+              fz = WB.frozen[b.fkey] = { x: l0[0], y: l0[1] };
+            }
+            x = fz.x - WB_W * kk / 2;
+            y = fz.y - 62 * kk;
+          }
+        } else {
+          var p = safe(function () { return Entities.GetAbsOrigin(b.ent); }, null);
+          if (!p) return;
+          var z = p[2] + (safe(function () { return Entities.GetHealthBarOffset(b.ent); }, 0) || 200);
+          var loc = worldToLocal(p[0], p[1], z);
+          if (!loc) return;
+          x = loc[0] - w / 2;
+          y = loc[1] - (44 + b.idx * 24) * k;
+        }
+        if (x < -WB_W * kk || x > rs[0] || y < -30 || y > rs[1]) return;
         var q = wbPanel(used++);
         q.on = true;
         ss(q.o, "position", x.toFixed(1) + "px " + y.toFixed(1) + "px 0px");
         ss(q.o, "opacity", "1");
-        ss(q.inner, "uiScale", Math.round(k * 100) + "%");
-        txt(q.name, b.name);
+        ss(q.inner, "uiScale", Math.round(kk * 100) + "%");
+        txt(q.name, b.freeze && S.world.eulPos === "screen" && b.hero ? b.name + " · " + b.hero : b.name);
         txt(q.secs, rem < 10 ? rem.toFixed(1) : String(Math.ceil(rem)));
         ss(q.name, "color", b.enemy ? "#ffb3ad" : "#ffffff");
         ss(q.fill, "width", (clamp(rem / b.dur, 0, 1) * 100).toFixed(1) + "%");
@@ -2342,6 +2489,7 @@ var DH = (function () {
       });
     }
     for (var i = used; i < WB.pool.length; i++) if (WB.pool[i].on) { WB.pool[i].on = false; ss(WB.pool[i].o, "opacity", "0"); }
+    for (var f in WB.frozen) if (!keep[f]) delete WB.frozen[f];
     WB.shown = used;
   }
 
@@ -2363,7 +2511,8 @@ var DH = (function () {
         }
         var l = HBN.pool[used++], loc = toLocal(pos.x + w / 2, pos.y);
         l.dhOn = true;
-        txt(l, b.hpMax > 1 ? String(Math.round(b.hp)) : Math.round(b.hp / b.hpMax * 100) + "%");
+        var ab = hpAbs(b);
+        txt(l, ab !== null ? String(Math.round(ab)) : Math.round(hpPct(b)) + "%");
         ss(l, "color", b.enemy ? "#ffb3ad" : "#d8ffd0");
         ss(l, "uiScale", Math.round(k * 100) + "%");
         ss(l, "position", (loc[0] - 60).toFixed(1) + "px " + (loc[1] - 20 * k).toFixed(1) + "px 0px");
@@ -2372,6 +2521,371 @@ var DH = (function () {
     }
     for (var i = used; i < HBN.pool.length; i++) if (HBN.pool[i].dhOn) { HBN.pool[i].dhOn = false; ss(HBN.pool[i], "opacity", "0"); }
     HBN.shown = used;
+  }
+
+  // ---------------- метки над героями: «Добей», рамки отладки, свой ТП, эффект вокруг героя ----------------
+  // Позиции берём каждый кадр: в кастомках из Entities (Game.WorldToScreenX/Y), в обычном матче —
+  // из полосок здоровья игры (если игра рисует их панелями, см. «Главная → Проверка API»).
+  function px1080(v) { return v * rootSize()[1] / 1080; }
+  // точка мира -> единицы корня; null, если игра не ответила
+  function worldToLocal(x, y, z) {
+    var sx = safe(function () { return Game.WorldToScreenX(x, y, z); }, -1);
+    var sy = safe(function () { return Game.WorldToScreenY(x, y, z); }, -1);
+    if (!(sx >= 0) || !(sy >= 0) || !isFinite(sx) || !isFinite(sy)) return null;
+    return toLocal(sx, sy);
+  }
+  // герой из Entities: голова (над ней полоска HP игры) и ноги
+  function entScreen(e) {
+    var p = safe(function () { return Entities.GetAbsOrigin(e); }, null);
+    if (!p) return null;
+    var off = safe(function () { return Entities.GetHealthBarOffset(e); }, 0) || 200;
+    var head = worldToLocal(p[0], p[1], p[2] + off), feet = worldToLocal(p[0], p[1], p[2]);
+    return head && feet ? { head: head, feet: feet, top: head[1] - px1080(24) } : null;
+  }
+  // герой по полоске игры: низ полоски — над головой, ноги примерно на 60 px ниже (при 1080p)
+  function barScreen(b) {
+    if (!safe(function () { return b.p.IsValid(); }, false)) return null;
+    var pos = safe(function () { return b.p.GetPositionWithinWindow(); }, null), w = b.p.actuallayoutwidth, h = b.p.actuallayoutheight;
+    if (!pos || !isFinite(pos.x) || !isFinite(pos.y) || !(w > 0) || !(h > 0)) return null;
+    var head = toLocal(pos.x + w / 2, pos.y + h);
+    return { head: head, feet: [head[0], head[1] + px1080(60)], top: toLocal(pos.x, pos.y)[1],
+      box: [toLocal(pos.x, pos.y), [w / G.sx, h / G.sy]] };
+  }
+  // HP: проценты и (если полоска игры отдаёт настоящие числа) единицы
+  function hpPct(h) { return !(h.hp >= 0) || !(h.hpMax > 0) ? null : (h.hpMax > 1 ? h.hp / h.hpMax * 100 : h.hp * 100); }
+  function hpAbs(h) { return h.hp >= 0 && h.hpMax > 150 ? h.hp : null; }
+
+  // Герои на экране сейчас: {key, enemy, local, head, feet, top, hp, hpMax, name, bar}
+  function heroesOnScreen() {
+    var out = [];
+    if (M.clock === null) return out;
+    if (M.entMode) {
+      var me = myHero();
+      (safe(function () { return Entities.GetAllHeroEntities(); }, []) || []).forEach(function (e) {
+        if (!isEnt(e) || !safe(function () { return Entities.IsAlive(e); }, false)) return;
+        var enemy = !!safe(function () { return Entities.IsEnemy(e); }, false);
+        if (enemy && !(E[e] && E[e].seen)) return;            // враг в тумане
+        var sc = entScreen(e);
+        if (!sc) return;
+        out.push({ key: "e" + e, ent: e, enemy: enemy, local: e === me, head: sc.head, feet: sc.feet, top: sc.top,
+          hp: safe(function () { return Entities.GetHealth(e); }, null), hpMax: safe(function () { return Entities.GetMaxHealth(e); }, null),
+          name: E[e] ? E[e].name : "", bar: null });
+      });
+      return out;
+    }
+    HB.bars.forEach(function (b) {
+      var sc = barScreen(b);
+      if (!sc) return;
+      var pl = R.by[b.pid];
+      out.push({ key: b.pid >= 0 ? "p" + b.pid : "", enemy: b.enemy, local: b.local, head: sc.head, feet: sc.feet, top: sc.top,
+        hp: b.hp, hpMax: b.hpMax, name: pl ? pl.name : "", bar: b, box: sc.box });
+    });
+    return out;
+  }
+
+  // ---- «Добей»: видимый враг с малым HP ----
+  // Только то, что игра и так показывает на полоске здоровья врага.
+  function isLethal(h) {
+    if (!h.enemy) return false;
+    var pc = hpPct(h), ab = hpAbs(h);
+    if (pc === null || h.hp <= 0) return false;
+    return pc <= S.enemies.lethalPct || (S.enemies.lethalHp > 0 && ab !== null && ab <= S.enemies.lethalHp);
+  }
+  var LET = { pool: [], shown: 0, was: {}, noteAt: {} };
+  function letPanel(i) {
+    while (LET.pool.length <= i) {
+      var o = mk("Panel", L.world, "", { width: "120px", height: "fit-children", flowChildren: "down", opacity: "0" });
+      var t = lbl(o, "ДОБЕЙ", { horizontalAlign: "center", fontSize: "15px", fontWeight: "bold", color: "#ff5252", letterSpacing: "2px",
+        textShadow: "0px 0px 6px 3.0 #b71c1c" });
+      var hp = lbl(o, "", { horizontalAlign: "center", fontSize: "12px", fontWeight: "bold", color: "#ffd0cc",
+        textShadow: "0px 0px 3px 3.0 #000000", marginTop: "-2px" });
+      var ch = chevron(o, "down", "#ff5252", 8);
+      ch.style.horizontalAlign = "center";
+      ch.style.marginTop = "-2px";
+      LET.pool.push({ o: o, t: t, hp: hp, ch: ch, on: false });
+    }
+    return LET.pool[i];
+  }
+  function lethalStep(now, heroes) {
+    var used = 0, live = {};
+    if (S.enemies.lethal && !M.spectator && L.world) {
+      var k = clamp(S.world.size, 40, 200) / 100, pulse = 0.5 + 0.5 * Math.sin(now * 7);
+      heroes.forEach(function (h) {
+        if (!isLethal(h)) return;
+        var q = letPanel(used++), ab = hpAbs(h);
+        q.on = true;
+        if (h.key) live[h.key] = true;
+        txt(q.hp, ab !== null ? Math.round(ab) + " HP" : Math.round(hpPct(h)) + "%");
+        ss(q.o, "uiScale", Math.round(k * (100 + 8 * pulse)) + "%");
+        ss(q.o, "opacity", (0.65 + 0.35 * pulse).toFixed(2));
+        ss(q.o, "position", (h.head[0] - 60).toFixed(1) + "px " + (h.top - 58 * k).toFixed(1) + "px 0px");
+        if (h.key && !LET.was[h.key] && S.enemies.lethalNote && M.clock !== null && !(now - (LET.noteAt[h.key] || -99) < 20)) {
+          LET.noteAt[h.key] = now;
+          note("lethal_" + h.key, "Добей: " + (h.name || "враг"), ab !== null ? Math.round(ab) + " HP" : Math.round(hpPct(h)) + "% HP", "#ff5252", 2.5);
+        }
+      });
+    }
+    LET.was = live;
+    for (var i = used; i < LET.pool.length; i++) if (LET.pool[i].on) { LET.pool[i].on = false; ss(LET.pool[i].o, "opacity", "0"); }
+    LET.shown = used;
+  }
+
+  // ---- рамки вокруг полосок игры: что мод видит на экране (для отладки) ----
+  var DBG = { pool: [], shown: 0 };
+  function debugBarsStep(heroes) {
+    var used = 0;
+    if (S.enemies.debugBars && L.world && M.clock !== null && !M.entMode) {
+      heroes.forEach(function (h) {
+        if (!h.bar || !h.box) return;
+        while (DBG.pool.length <= used) {
+          var o = mk("Panel", L.world, "", { borderRadius: "4px", opacity: "0" });
+          var l = lbl(L.world, "", { fontSize: "11px", fontWeight: "bold", color: "#ffffff", backgroundColor: "#000000c0",
+            padding: "1px 5px", borderRadius: "4px", opacity: "0" });
+          DBG.pool.push({ o: o, l: l, on: false });
+        }
+        var q = DBG.pool[used++], b = h.bar, xy = h.box[0], wh = h.box[1];
+        var col = b.local ? "#69f0ae" : (b.enemy ? (b.pid >= 0 ? "#ff5252" : "#ffd54f") : "#40c4ff");
+        q.on = true;
+        ss(q.o, "border", "2px solid " + col);
+        ss(q.o, "width", wh[0].toFixed(1) + "px");
+        ss(q.o, "height", wh[1].toFixed(1) + "px");
+        ss(q.o, "position", xy[0].toFixed(1) + "px " + xy[1].toFixed(1) + "px 0px");
+        ss(q.o, "opacity", "1");
+        var pl = R.by[b.pid];
+        txt(q.l, (b.local ? "ты" : (b.enemy ? "враг" : "союзник")) + (b.name ? " «" + b.name + "»" : "") + " → " +
+          (pl ? pl.name + " (" + b.how + ")" : "не узнан") + (b.hl ? " · подсвечен" : ""));
+        ss(q.l, "color", col);
+        ss(q.l, "position", xy[0].toFixed(1) + "px " + (xy[1] - 18).toFixed(1) + "px 0px");
+        ss(q.l, "opacity", "1");
+      });
+    }
+    for (var i = used; i < DBG.pool.length; i++) if (DBG.pool[i].on) {
+      DBG.pool[i].on = false; ss(DBG.pool[i].o, "opacity", "0"); ss(DBG.pool[i].l, "opacity", "0");
+    }
+    DBG.shown = used;
+  }
+
+  // ---- свой ТП: куда телепортируешься ----
+  // Место берём из клика, пока выбрана цель ТП (ячейка ТП подсвечена классом is_active), или,
+  // при быстром применении, из положения курсора в момент начала ТП. Клик по миникарте
+  // переводим в координаты мира по её калибровке, клик по земле — через GameUI.GetScreenWorldPosition.
+  // Время: в кастомках из эффекта modifier_teleporting, в обычном матче — по своей полоске канала
+  // (DOTAChannelBar). Куда телепортируются враги, игра моду не сообщает.
+  var TPD = { dest: null, destAt: -99, endAt: -99, how: "", down: false, lastAim: -99, cdWas: false, cdAt: -99, active: false,
+    start: -99, rem: 0, dur: 3, mk: null, bar: null };
+  var CHB = { p: null, at: -99 };
+  function channelFrac() {
+    var now = wall();
+    if (!CHB.p || !safe(function () { return CHB.p.IsValid(); }, false)) {
+      CHB.p = null;
+      if (now - CHB.at < 3) return null;
+      CHB.at = now;
+      CHB.p = fct(hud || findHud(), "ChannelBar");
+      if (!CHB.p) return null;
+    }
+    if (hasCls(CHB.p, "Hidden") || safe(function () { return CHB.p.visible; }, true) === false) return null;
+    var bar = fct(CHB.p, "ChannelBarProgress"), box = fct(CHB.p, "ChannelProgressContainer");
+    var w = bar ? bar.actuallayoutwidth : 0, W = box ? box.actuallayoutwidth : 0;
+    return W > 0 ? clamp(w / W, 0, 1) : 0;
+  }
+  function tpAiming(slot) {
+    if (slot && hasCls(slot, "is_active")) return true;
+    if (!M.entMode) return false;
+    var a = safe(function () { return Abilities.GetLocalPlayerActiveAbility(); }, -1);
+    return a > 0 && /tpscroll|travel_boots/.test(String(safe(function () { return Abilities.GetAbilityName(a); }, "") || ""));
+  }
+  // свой эффект телепорта (кастомки): {rem, dur} или null
+  function ownTpBuff() {
+    var me = myHero();
+    if (!(me > 0)) return null;
+    var n = Math.min(64, safe(function () { return Entities.GetNumBuffs(me); }, 0) || 0);
+    for (var i = 0; i < n; i++) {
+      var b = safe(function () { return Entities.GetBuff(me, i); }, -1);
+      if (b === undefined || b === null || b < 0) continue;
+      if (safe(function () { return Buffs.GetName(me, b); }, "") !== "modifier_teleporting") continue;
+      var rem = safe(function () { return Buffs.GetRemainingTime(me, b); }, 0), dur = safe(function () { return Buffs.GetDuration(me, b); }, 0);
+      if (rem > 0) return { rem: rem, dur: dur > 0 ? dur : 3 };
+    }
+    return null;
+  }
+  // миникарта (единицы корня внутри неё) -> мир; обратное worldToMinimap
+  function minimapToWorld(lx, ly) {
+    if (!mm) return null;
+    var u = 0.5 + (lx / mm.w - 0.5 - S.map.offX / 100) / (S.map.scaleX / 100);
+    var v = 0.5 + (ly / mm.h - 0.5 - S.map.offY / 100) / (S.map.scaleY / 100);
+    return [MAPB.minX + u * (MAPB.maxX - MAPB.minX), MAPB.minY + (1 - v) * (MAPB.maxY - MAPB.minY), null];
+  }
+  function cursorWorld() {
+    var c = safe(function () { return GameUI.GetCursorPosition(); }, null);
+    if (!c || !isFinite(c[0]) || c[0] < 0 || c[1] < 0) return null;
+    var l = toLocal(c[0], c[1]);
+    if (mm && l[0] >= mm.x && l[0] <= mm.x + mm.w && l[1] >= mm.y && l[1] <= mm.y + mm.h) {
+      var m = minimapToWorld(l[0] - mm.x, l[1] - mm.y);
+      if (m) m.push("миникарта");
+      return m;
+    }
+    var w = screenToWorld(c[0], c[1]);
+    return w ? [w[0], w[1], isFinite(w[2]) ? w[2] : null, "земля"] : null;
+  }
+  function tpStep(now) {
+    var on = S.world.tpDest && M.clock !== null && !M.spectator;
+    var slot = on ? hudPanels().tp : null;
+    var down = on && !!safe(function () { return GameUI.IsMouseDown(0); }, false);
+    var pressed = down && !TPD.down;
+    TPD.down = down;
+    if (!on) { TPD.active = false; tpDraw(now); return; }
+    var aiming = tpAiming(slot);
+    if (aiming) TPD.lastAim = now;
+    // клик, пока выбрана цель ТП (игра может снять выбор в тот же кадр, поэтому 0.15 с запаса)
+    if (pressed && (aiming || now - TPD.lastAim < 0.15)) {
+      var d = cursorWorld();
+      if (d) { TPD.dest = d; TPD.destAt = now; TPD.how = "клик"; }
+    }
+    var cd = slot ? hasCls(slot, "in_cooldown") : false;
+    if (cd && !TPD.cdWas) TPD.cdAt = now;
+    TPD.cdWas = cd;
+    var ent = M.entMode ? ownTpBuff() : null;
+    var frac = ent ? null : channelFrac();
+    var chan = !!ent || frac !== null;
+    if (!TPD.active && chan && (ent || now - TPD.cdAt < 0.7)) {
+      TPD.active = true;
+      TPD.start = now;
+      TPD.dur = ent ? ent.dur : 3;
+      // клик был для этого ТП (после прошлого и не раньше 2 с назад)? Иначе быстрое применение: место — где курсор
+      if (!(now - TPD.destAt < 2 && TPD.destAt > TPD.endAt)) {
+        var c = cursorWorld();
+        TPD.dest = c;
+        TPD.how = c ? "курсор" : "";
+      }
+    } else if (TPD.active && !chan) { TPD.active = false; TPD.endAt = now; }
+    if (TPD.active) {
+      var el = now - TPD.start;
+      if (ent) TPD.rem = ent.rem;
+      else if (frac !== null && frac > 0.08) TPD.rem = Math.max(0, el / frac - el);
+      else TPD.rem = Math.max(0, TPD.dur - el);
+      if (ent) TPD.dur = ent.dur; else if (frac > 0.08) TPD.dur = el / frac;
+    }
+    tpDraw(now);
+  }
+  function tpDraw(now) {
+    var show = TPD.active && !!TPD.dest;
+    // миникарта: пульсирующее кольцо и секунды
+    if (L.mm) {
+      if (!TPD.mk || !safe(function () { return TPD.mk.box.IsValid(); }, false)) {
+        var box = mk("Panel", L.mm, "DotaHelperTpDest", { width: "60px", height: "fit-children", flowChildren: "down", opacity: "0" });
+        var ring = mk("Panel", box, "", { horizontalAlign: "center", width: "18px", height: "18px", borderRadius: "50%",
+          border: "2px solid #4fc3f7", backgroundColor: "#4fc3f730", boxShadow: "#4fc3f7 0px 0px 8px 1px" });
+        var t = lbl(box, "", { horizontalAlign: "center", fontSize: "12px", fontWeight: "bold", color: "#e1f5fe",
+          textShadow: "0px 0px 3px 3.0 #000000" });
+        TPD.mk = { box: box, ring: ring, t: t };
+      }
+      var m = TPD.mk;
+      if (show && mm) {
+        var mp = worldToMinimap(TPD.dest[0], TPD.dest[1]), pz = 0.5 + 0.5 * Math.sin(now * 9), rs = 16 + 6 * pz;
+        ss(m.ring, "width", rs.toFixed(1) + "px");
+        ss(m.ring, "height", rs.toFixed(1) + "px");
+        txt(m.t, TPD.rem.toFixed(1));
+        ss(m.box, "position", (mp[0] - 30).toFixed(1) + "px " + (mp[1] - rs / 2).toFixed(1) + "px 0px");
+        ss(m.box, "opacity", "1");
+      } else ss(m.box, "opacity", "0");
+    }
+    // на земле: полоска с отсчётом, если это место сейчас на экране
+    if (!L.world) return;
+    if (!TPD.bar || !safe(function () { return TPD.bar.o.IsValid(); }, false)) {
+      var o = mk("Panel", L.world, "DotaHelperTpBar", { width: "fit-children", height: "fit-children", opacity: "0" });
+      var inner = mk("Panel", o, "", { width: "150px", flowChildren: "down" });
+      var top = mk("Panel", inner, "", { width: "100%", flowChildren: "right" });
+      var sh = "0px 0px 3px 3.0 #000000";
+      var name = lbl(top, "ТП сюда", { fontSize: "15px", fontWeight: "bold", color: "#e1f5fe", textShadow: sh });
+      spacer(top);
+      var secs = lbl(top, "", { fontSize: "15px", fontWeight: "bold", color: "#ffffff", textShadow: sh });
+      var track = mk("Panel", inner, "", { width: "100%", height: "8px", backgroundColor: "#000000c0", borderRadius: "4px",
+        border: "1px solid #000000", marginTop: "1px" });
+      var fill = mk("Panel", track, "", { width: "100%", height: "100%", borderRadius: "3px", backgroundColor: "#4fc3f7",
+        boxShadow: "#4fc3f7 0px 0px 8px 0px" });
+      TPD.bar = { o: o, inner: inner, secs: secs, fill: fill };
+    }
+    var q = TPD.bar, pt = null;
+    if (show) {
+      var z = TPD.dest[2] !== null && isFinite(TPD.dest[2]) ? TPD.dest[2] : 128;
+      pt = worldToLocal(TPD.dest[0], TPD.dest[1], z + 60);
+      var rr = rootSize();
+      if (pt && (pt[0] < 0 || pt[0] > rr[0] || pt[1] < 0 || pt[1] > rr[1])) pt = null;
+    }
+    if (!pt) { ss(q.o, "opacity", "0"); return; }
+    var k = clamp(S.world.size, 40, 200) / 100;
+    ss(q.inner, "uiScale", Math.round(k * 100) + "%");
+    ss(q.o, "position", (pt[0] - 75 * k).toFixed(1) + "px " + (pt[1] - 30 * k).toFixed(1) + "px 0px");
+    txt(q.secs, TPD.rem.toFixed(1));
+    ss(q.fill, "width", (clamp(TPD.dur > 0 ? TPD.rem / TPD.dur : 0, 0, 1) * 100).toFixed(1) + "%");
+    ss(q.o, "opacity", "1");
+  }
+
+  // ---- эффект вокруг своего героя ----
+  // Сферы на орбите, нимб над головой, кольцо у ног, светлячки. Идеи: эффекты «на голову» из Dota
+  // (liquipedia.net/dota2/Head_Effects) и орбиты/свечение из CSS-примеров. Рисуется панелями поверх
+  // мира, поэтому сферы «за» героем просто тусклее и меньше.
+  var AURAS = [["off", "Выкл"], ["orbs", "Сферы на орбите"], ["halo", "Нимб"], ["ring", "Кольцо у ног"], ["fireflies", "Светлячки"]];
+  var AU = { dots: [], ff: [], shown: 0 };
+  function auDot(i) {
+    while (AU.dots.length <= i) AU.dots.push(mk("Panel", L.world, "", { opacity: "0" }));
+    return AU.dots[i];
+  }
+  function auraColor(now, i, n) { return S.hero.auraRainbow ? hsl(now * 90 + i * 360 / Math.max(1, n), 1, 0.62) : S.hero.auraColor; }
+  function auraStep(now, dt, heroes) {
+    var used = 0, mode = S.hero.aura;
+    var me = null;
+    if (mode !== "off" && L.world && M.clock !== null && !M.spectator) heroes.forEach(function (h) { if (h.local) me = h; });
+    if (me) {
+      var k = clamp(S.hero.auraSize, 40, 200) / 100, u = px1080(1), yoff = S.hero.auraY * u;
+      var cx = me.feet[0], feetY = me.feet[1] + yoff, headY = me.head[1] + yoff, midY = (feetY + headY) / 2;
+      var i, a, d, x, y;
+      if (mode === "orbs") {
+        var n = clamp(Math.round(S.hero.auraCount), 1, 6), r = 58 * u * k, t = now * 2.2;
+        for (i = 0; i < n; i++) {
+          for (var j = 0; j < 5; j++) {                       // сфера и хвост из 4 точек
+            a = t + i * Math.PI * 2 / n - j * 0.16;
+            d = Math.sin(a);                                  // +1 — перед героем, −1 — за ним
+            x = cx + r * Math.cos(a);
+            y = midY + r * 0.36 * d + Math.sin(now * 3 + i) * 4 * u;
+            var sz = (j ? 9 - j * 1.5 : 13) * u * k * (0.75 + 0.25 * (d + 1) / 2);
+            dot(auDot(used++), x, y, Math.max(1.5, sz), auraColor(now, i, n), (j ? 0.5 - j * 0.1 : 1) * (0.45 + 0.55 * (d + 1) / 2), j ? 0.6 : 1.4);
+          }
+        }
+      } else if (mode === "halo") {
+        var hr = 22 * u * k, hy = headY - 14 * u * k;
+        for (i = 0; i < 16; i++) {
+          a = now * 1.2 + i * Math.PI * 2 / 16;
+          d = Math.sin(a);
+          var tw = 0.6 + 0.4 * Math.sin(now * 5 + i * 1.7);
+          dot(auDot(used++), cx + hr * Math.cos(a), hy + hr * 0.3 * d, 4.5 * u * k, auraColor(now, i, 16), tw * (0.55 + 0.45 * (d + 1) / 2), 1.2);
+        }
+      } else if (mode === "ring") {
+        var rr2 = 62 * u * k;
+        for (i = 0; i < 28; i++) {
+          a = -now * 0.8 + i * Math.PI * 2 / 28;
+          var big = i % 7 === 0;
+          dot(auDot(used++), cx + rr2 * Math.cos(a), feetY + rr2 * 0.34 * Math.sin(a), (big ? 7 : 3.5) * u * k,
+            auraColor(now, i, 28), big ? 0.95 : 0.55, big ? 1.4 : 0.8);
+        }
+      } else if (mode === "fireflies") {
+        while (AU.ff.length < 14) AU.ff.push({ life: -1 });
+        AU.ff.forEach(function (f, fi) {
+          f.life -= dt;
+          if (f.life <= 0) {
+            f.max = f.life = 1.6 + Math.random() * 1.6;
+            f.ox = (Math.random() * 2 - 1) * 50; f.oy = Math.random() * 30; f.ph = Math.random() * 6.3; f.sp = 25 + Math.random() * 30;
+          }
+          var age = f.max - f.life, al = Math.sin(Math.PI * clamp(age / f.max, 0, 1));
+          var fx = cx + (f.ox + Math.sin(now * 2 + f.ph) * 10) * u * k;
+          var fy = feetY - (f.oy + age * f.sp) * u * k;
+          dot(auDot(used++), fx, fy, 4.5 * u * k, auraColor(now, fi, 14), al * (0.6 + 0.4 * Math.sin(now * 9 + f.ph)), 1.6);
+        });
+      }
+    }
+    for (var q = used; q < AU.dots.length; q++) if (AU.dots[q].dhOn !== false) { AU.dots[q].dhOn = false; ss(AU.dots[q], "opacity", "0"); }
+    for (var q2 = 0; q2 < used; q2++) AU.dots[q2].dhOn = true;
+    AU.shown = used;
   }
 
   // ---------------- миникарта ----------------
@@ -2393,7 +2907,7 @@ var DH = (function () {
     var w = mp.actuallayoutwidth, h = mp.actuallayoutheight;
     if (!pos || !isFinite(pos.x) || !(w > 0) || !(h > 0)) { mm = null; return; }
     var a = toLocal(pos.x, pos.y);
-    mm = { w: w / G.sx, h: h / G.sy };
+    mm = { w: w / G.sx, h: h / G.sy, x: a[0], y: a[1] };
     ss(L.mm, "position", a[0].toFixed(1) + "px " + a[1].toFixed(1) + "px 0px");
     ss(L.mm, "width", mm.w.toFixed(1) + "px");
     ss(L.mm, "height", mm.h.toFixed(1) + "px");
@@ -2601,6 +3115,7 @@ var DH = (function () {
     if (!show) return;
     if (demo) rows = SAMPLE_MISS.map(function (s) { return { name: s[0], sub: s[1], time: s[2], color: s[3], icon: "", dead: false }; });
     var dead = rows.filter(function (o) { return o.dead; }).length;
+    ss(L.mwClose, "visibility", edit.on ? "collapse" : "visible");
     txt(L.mw.right, dead ? "мертвы " + dead : String(rows.length));
     ss(L.mw.right, "color", dead ? T.green : acc());
     for (var j = 0; j < L.miss.length; j++) {
@@ -2978,6 +3493,14 @@ var DH = (function () {
     try { centerStep(now); edgeStep(now); } catch (e) { logErr("вспышки", e); }
     try { worldStep(now); } catch (e) { logErr("полоски", e); }
     try { hpNumStep(); } catch (e) { logErr("числа HP", e); }
+    try {
+      var need = (S.enemies.lethal || S.enemies.debugBars || S.hero.aura !== "off") && M.clock !== null;
+      var heroes = need ? heroesOnScreen() : [];
+      lethalStep(now, heroes);
+      debugBarsStep(heroes);
+      auraStep(now, dt, heroes);
+    } catch (e) { logErr("метки над героями", e); }
+    try { tpStep(now); } catch (e) { logErr("ТП", e); }
   }
 
   // ---------------- мышь: перетаскивание ----------------
@@ -3555,9 +4078,9 @@ var DH = (function () {
   }
 
   // выбор звука: как выпадающий список, но выбранный звук сразу проигрывается
-  function sndCb(g, title, path, list, desc) {
+  function sndCb(g, title, path, desc) {
     var r = row(g, title, desc);
-    var b = cbc(r.right, list, function () { return getP(path); }, function (v) { setP(path, v); playChoice(list, v, true); }, cid("DHc_", path), 170);
+    var b = cbc(r.right, ALL_SOUNDS, function () { return getP(path); }, function (v) { setP(path, v); playChoice(v, true); }, cid("DHc_", path), 190);
     hintCur = "";
     return b;
   }
@@ -3633,15 +4156,18 @@ var DH = (function () {
 
   function openDrop(anchor, options, get, pick) {
     var w = Math.max(170, anchor.actuallayoutwidth > 0 ? anchor.actuallayoutwidth / G.sx : 170);
-    var box = popAt(anchor, w, options.length * 30 + 10);
-    box.style.flowChildren = "down";
+    // длинный список — в две колонки, чтобы влезал на экран
+    var cols = options.length > 10 ? 2 : 1, rows = Math.ceil(options.length / cols);
+    var box = popAt(anchor, w * cols + 10 * (cols - 1), rows * 30 + 10);
+    box.style.flowChildren = cols > 1 ? "right-wrap" : "down";
     var cur = get();
     options.forEach(function (op) {
       var sel = op[0] === cur;
-      var it = btn(box, "DHopt_" + op[0], { width: "100%", height: "30px", borderRadius: "6px", padding: "0px 10px", flowChildren: "right",
+      var it = btn(box, "DHopt_" + op[0], { width: cols > 1 ? "50%" : "100%", height: "30px", borderRadius: "6px", padding: "0px 10px", flowChildren: "right",
         backgroundColor: sel ? al(acc(), 0.15) : "#00000000" }, function () { closePop(); pick(op[0]); },
         { nohover: true, hint: "", hover: function (b, over) { if (!sel) ss(b, "backgroundColor", over ? "#ffffff0d" : "#00000000"); } });
-      lbl(it, op[1], { fontSize: "13px", color: sel ? acc() : T.text, fontWeight: sel ? "bold" : "normal", verticalAlign: "center", width: "fill-parent-flow(1.0)" });
+      lbl(it, op[1], { fontSize: "13px", color: sel ? acc() : T.text, fontWeight: sel ? "bold" : "normal", verticalAlign: "center", width: "fill-parent-flow(1.0)",
+        textOverflow: "ellipsis", whiteSpace: "nowrap" });
       if (sel) mk("Panel", it, "", { width: "6px", height: "6px", borderRadius: "3px", backgroundColor: acc(), verticalAlign: "center",
         boxShadow: acc() + " 0px 0px 6px 0px" });
     });
@@ -3840,7 +4366,13 @@ var DH = (function () {
     sw(t, "Предметы", "world.items", "Eul, Wind Waker, BKB, Aeon Disk, Ghost, Eblade, Hex, Lotus Orb, Blade Mail, Satanic, Glimmer, Nullifier, Orchid, Smoke");
     sw(t, "Руны", "world.runes", "Двойной урон, скорость, невидимость, волшебство, регенерация, щит");
     sw(t, "Число HP над полосками", "world.hpNum", "Обычный матч: число здоровья над полосками игры (если игра рисует их панелями)");
+    var eu = group(b, "Eul и телепорт");
+    sw(eu, "Eul крупно и неподвижно", "world.eulBig", "Eul и Wind Waker: полоска крупнее и не дёргается вместе с крутящимся героем");
+    cb(eu, "Где показывать Eul", "world.eulPos", [["hero", "Над героем"], ["screen", "По центру экрана"]], "Над местом, где героя подняло, или по центру экрана с именем героя");
+    sw(eu, "Куда ты телепортируешься", "world.tpDest", "Твой ТП: на миникарте и на земле в точке телепорта — кольцо и секунды до телепорта");
+    para(eu, "Место ТП мод запоминает по твоему клику (на карте или на земле), а при быстром применении — по курсору. Работает и в обычном матче. Куда телепортируется враг, игра моду не сообщает: его ТП игра сама показывает значком на миникарте.");
     var n = group(b, "Сейчас");
+    kv(n, "Твой ТП", function () { return TPD.active ? (TPD.dest ? TPD.rem.toFixed(1) + " с, место: " + TPD.how + " (" + (TPD.dest[3] || "") + ")" : "идёт, место не известно") : "нет"; });
     kv(n, "Данные юнитов", function () { return M.entMode ? "есть (таймеры эффектов работают)" : "игра не даёт (обычный матч)"; });
     kv(n, "Полосок на экране", function () { return String(WB.shown); });
     kv(n, "Эффектов найдено", function () { return String(WB.list.length); });
@@ -3848,6 +4380,9 @@ var DH = (function () {
   }
 
   function tabEnemies(a, b) {
+    var m = group(a, "Окно «Враги»", { path: "enemies.list", hint: "Показывать окно со списком врагов. Его можно скрыть и крестиком в заголовке окна" });
+    para(m, "Враги с уровнем и таймером возрождения. Если ты видел врага и он ушёл в туман, рядом время и место. Выключатель справа убирает окно с экрана.");
+    cb(m, "Кого показывать", "enemies.listMode", [["all", "Всех врагов"], ["missing", "Мёртвых и пропавших"]], "Все пятеро или только мёртвые и ушедшие в туман");
     var g = group(a, "Последнее место", { path: "enemies.lastSeen" });
     para(g, "Когда враг уходит в туман, на миникарте остаётся его серая иконка и секундомер. Это только то, что ты уже видел.");
     para(g, "В обычном матче игра не даёт моду координаты героев. Место берётся с полоски здоровья врага на твоём экране, и только если игра рисует эти полоски панелями (это видно в «Главная → Проверка API»).");
@@ -3861,9 +4396,16 @@ var DH = (function () {
     sw(ev, "Враг взял 6 уровень", "enemies.lvl6", "У врага появилась ульта");
     sw(ev, "Враг возродился", "enemies.respawnNote", "Карточка, когда мёртвый враг вернулся в игру");
     var l = group(a, "Нет на карте", { path: "enemies.mia" });
-    para(l, "Карточка, если враг пропал с линии. Окно со списком пропавших включается в «Интерфейс».");
+    para(l, "Карточка, если враг пропал с линии.");
     sl(l, "Через сколько секунд", "enemies.miaSec", 3, 60, 1, sec, "Сколько секунд врага не видно, прежде чем показать карточку");
 
+    var lt = group(b, "Добей: мало HP", { path: "enemies.lethal", color: "#ff5252", hint: "Метка «ДОБЕЙ» над врагом с малым здоровьем" });
+    para(lt, "Над видимым врагом с малым здоровьем появляется красная метка «ДОБЕЙ» и его HP. Мод берёт HP с полоски над врагом — то же, что ты видишь сам.");
+    sl(lt, "Порог, % HP", "enemies.lethalPct", 5, 60, 5, pct, "Метка, когда у врага столько процентов здоровья или меньше");
+    sl(lt, "Или меньше, HP", "enemies.lethalHp", 0, 1000, 50, function (v) { return v ? String(v) : "выкл"; },
+      "Метка, когда здоровья меньше этого числа (если игра показывает точное HP). 0 — только по процентам");
+    sw(lt, "Карточка «Добей»", "enemies.lethalNote", "Ещё и короткое оповещение с именем врага (не чаще раза в 20 с на врага)");
+    kv(lt, "Сейчас помечено", function () { return String(LET.shown); });
     var k = group(b, "Калибровка миникарты", { path: "map.calibrate", hint: "Показать квадраты вышек и героя для проверки" });
     para(k, "Включи: на миникарте появятся голубые квадраты на месте вышек и зелёный на месте героя. Двигай ползунки, пока они не лягут на значки игры.");
     kv(k, "Миникарта", function () { return mm ? "найдена, " + Math.round(mm.w) + "×" + Math.round(mm.h) : "не найдена"; });
@@ -3875,6 +4417,8 @@ var DH = (function () {
     bt(k, [["Сбросить калибровку", function () { S.map = clone(DH_DEFAULTS.map); S.map.calibrate = true; changed(); }, "ghost", null, true]]);
     var d = group(b, "Отладка");
     sw(d, "Причина под иконкой", "enemies.debug", "Показывает, как скрипт понимает видимость врага");
+    sw(d, "Рамки вокруг полосок", "enemies.debugBars", "Обычный матч: рамка вокруг каждой полоски здоровья, которую видит мод, и чья она. Красная — враг узнан, жёлтая — враг не узнан, голубая — союзник, зелёная — ты");
+    para(d, "Если враг ушёл в туман, а иконки на миникарте нет: включи рамки и сделай скриншот, когда враг на экране, и ещё один «Главная → Проверка API».");
     kv(d, "Источник", function () { return M.entMode ? "Entities" : "список игроков и полоски на экране"; });
     kv(d, "Отслеживается", function () {
       var n = 0, seen = 0, dead = 0;
@@ -3895,15 +4439,24 @@ var DH = (function () {
     sl(r, "Напоминать раз в", "hero.tpEvery", 15, 600, 15, sec, "Как часто повторять напоминание о ТП");
     sw(r, "Очко навыка не вложено", "hero.skillPoints", "Если свободное очко висит дольше 12 секунд");
     sw(r, "Карточка при смерти", "hero.death", "Время возрождения и есть ли байбек");
+    var au = group(a, "Эффект вокруг героя");
+    para(au, "Красивое оформление твоего героя, видно только тебе. Позиция берётся с твоей полоски здоровья, поэтому в обычном матче эффект есть, только если игра рисует полоски панелями.");
+    cb(au, "Вид", "hero.aura", AURAS, "Сферы кружат вокруг героя, нимб над головой, кольцо у ног или светлячки");
+    colr(au, "Цвет", "hero.auraColor", "Цвет эффекта");
+    sw(au, "Радуга", "hero.auraRainbow", "Цвет плавно переливается");
+    sl(au, "Сфер", "hero.auraCount", 1, 6, 1, String, "Сколько сфер на орбите");
+    sl(au, "Размер", "hero.auraSize", 50, 180, 5, pct, "Размер эффекта");
+    sl(au, "Выше или ниже", "hero.auraY", -80, 80, 5, function (v) { return (v > 0 ? "+" : "") + v + " px"; }, "Сдвиг по высоте, если эффект не совпадает с героем. Плюс — ниже");
     var z = group(b, "Звуки");
-    para(z, "Звук при твоём убийстве, смерти и возрождении. Кнопки внизу проигрывают выбранный звук. Общий выключатель звуков — во вкладке «Оповещения».");
-    sndCb(z, "Убийство", "hero.killSound", KILL_SOUNDS, "Звук, когда ты убил героя. Выбранный звук сразу проигрывается");
-    sndCb(z, "Смерть", "hero.deathSound", DEATH_SOUNDS, "Звук, когда ты погиб");
-    sndCb(z, "Возрождение", "hero.respawnSound", RESPAWN_SOUNDS, "Звук, когда ты снова в игре (и после байбека)");
+    para(z, "Звук при твоём убийстве, смерти и возрождении. В каждом списке все звуки; «Свой:» — звуки, которые лежат в моде. Кнопки внизу проигрывают выбранный звук. Общий выключатель звуков — во вкладке «Оповещения».");
+    sndCb(z, "Убийство", "hero.killSound", "Звук, когда ты убил героя. Выбранный звук сразу проигрывается");
+    sndCb(z, "Смерть", "hero.deathSound", "Звук, когда ты погиб");
+    sndCb(z, "Возрождение", "hero.respawnSound", "Звук, когда ты снова в игре (и после байбека)");
+    sl(z, "Громкость своих звуков", "hero.soundVol", 10, 100, 10, function (v) { return v + "%"; }, "Только для звуков «Свой:». Звуки игры идут по громкости игры");
     sw(z, "Карточка «Ты возродился»", "hero.respawnNote", "Короткое оповещение при возрождении");
-    bt(z, [["Убийство", function () { playChoice(KILL_SOUNDS, S.hero.killSound, true); }, "ghost", "DotaHelperSndKill"],
-      ["Смерть", function () { playChoice(DEATH_SOUNDS, S.hero.deathSound, true); }, "ghost", "DotaHelperSndDeath"],
-      ["Возрождение", function () { playChoice(RESPAWN_SOUNDS, S.hero.respawnSound, true); }, "ghost", "DotaHelperSndRespawn"]]);
+    bt(z, [["Убийство", function () { playChoice(S.hero.killSound, true); }, "ghost", "DotaHelperSndKill"],
+      ["Смерть", function () { playChoice(S.hero.deathSound, true); }, "ghost", "DotaHelperSndDeath"],
+      ["Возрождение", function () { playChoice(S.hero.respawnSound, true); }, "ghost", "DotaHelperSndRespawn"]]);
     var s = group(b, "Экран");
     sl(s, "Красная рамка при HP ниже", "hero.lowHp", 0, 80, 5, function (v) { return v ? v + "%" : "выкл"; }, "Края экрана пульсируют красным. 0 — выключить");
     var f = group(b, "Фарм");
@@ -3933,9 +4486,8 @@ var DH = (function () {
     sl(tw, "Строк", "ui.timersRows", 1, 10, 1, String, "Сколько ближайших событий показывать");
     sw(tw, "Полоски прогресса", "ui.timerBars", "Тонкая полоска под каждым таймером");
     sl(tw, "Размер", "ui.size.timers", 60, 150, 5, pct, "Масштаб окна таймеров");
-    var m = group(b, "Окно «Враги»", { path: "enemies.list" });
-    para(m, "Враги с уровнем и таймером возрождения. Если ты видел врага и он ушёл в туман, рядом время и место.");
-    cb(m, "Кого показывать", "enemies.listMode", [["all", "Всех врагов"], ["missing", "Мёртвых и пропавших"]], "Все пятеро или только мёртвые и ушедшие в туман");
+    var m = group(b, "Окно «Враги»");
+    para(m, "Включается и настраивается во вкладке «Враги».");
     sl(m, "Размер", "ui.size.missing", 60, 150, 5, pct, "Масштаб окна врагов");
     var c = group(b, "Отсчёт по центру");
     sl(c, "Размер", "ui.size.center", 60, 150, 5, pct, "Масштаб больших цифр 3-2-1 и надписей");
@@ -3967,8 +4519,8 @@ var DH = (function () {
     bt(t, [["Вспышка", function () { flash(acc(), 0.9, 1); }, "ghost", "DotaHelperFlashTest"],
       ["Отсчёт", function () { centerFx("3", "#f5c542", 0.9, 120, "руны богатства"); }, "ghost"],
       ["Убийство", function () { onKill(1); }, "ghost"],
-      ["Смерть", function () { playChoice(DEATH_SOUNDS, S.hero.deathSound, true); flash("#607d8b", 1.4, 0.9); }, "ghost"],
-      ["Возрождение", function () { playChoice(RESPAWN_SOUNDS, S.hero.respawnSound, true); flash("#69f0ae", 0.9, 0.6); }, "ghost"],
+      ["Смерть", function () { playChoice(S.hero.deathSound, true); flash("#607d8b", 1.4, 0.9); }, "ghost"],
+      ["Возрождение", function () { playChoice(S.hero.respawnSound, true); flash("#69f0ae", 0.9, 0.6); }, "ghost"],
       ["Уровень", function () { centerFx("УРОВЕНЬ 7", "#40c4ff", 1.2, 64); flash("#40c4ff", 0.8, 0.7); }, "ghost"]]);
   }
 
@@ -4369,7 +4921,9 @@ var DH = (function () {
     _myHero: function () { heroCache.tick = -1; return myHero(); }, _dumpDiag: dumpDiag, _modeText: function () { return modeText(); },
     _roster: function () { return R; }, _hb: function () { return HB; }, _hero: function () { return H; },
     _probe: function () { return probe().concat(screenProbe()); }, _enemyRows: function () { return enemyRows(M.clock); },
-    _hpNums: function () { return HBN; }, _onKill: onKill, _myPos: function () { return myPos(); }
+    _hpNums: function () { return HBN; }, _onKill: onKill, _myPos: function () { return myPos(); },
+    _lethal: function () { return LET; }, _aura: function () { return AU; }, _tpd: function () { return TPD; },
+    _dbg: function () { return DBG; }, _wb: function () { return WB; }
   };
 })();
 
