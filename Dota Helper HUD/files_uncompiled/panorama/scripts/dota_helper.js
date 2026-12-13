@@ -1,8 +1,9 @@
 "use strict";
-// Dota Helper HUD v3.5.0: меню в стиле чит-меню, таймеры, оповещения, окна, которые можно
+// Dota Helper HUD v3.6.0: меню в стиле чит-меню, таймеры, оповещения, окна, которые можно
 // перетаскивать мышью, окно врагов (уровень, таймер возрождения), звуки убийства, смерти и
-// возрождения (и свои звуки мода), полоски над героями, метка «Добей» над врагом с малым HP,
-// место своего ТП, эффект вокруг своего героя, трейлы курсора, последнее место врагов на миникарте.
+// возрождения (и свои звуки мода), полоски над героями, таймер Eul посередине смерча, метка «Добей»
+// над врагом с малым HP, место своего ТП, трейлы курсора, последнее место врагов на миникарте
+// (в обычном матче — по значкам героев, которые игра показывает при зажатом Alt).
 //
 // Что скрипт НЕ делает: не нажимает клавиши, не отдаёт приказы, не читает память игры.
 // Про врагов он знает только то, что игра уже показала тебе на экране: пока враг в тумане,
@@ -10,7 +11,7 @@
 // последним, и считает секунды. Дополнительно он сверяет координаты с радиусом обзора
 // союзников и не записывает точку, которую союзники видеть не могли.
 
-var DH_VERSION = "3.5.0";
+var DH_VERSION = "3.6.0";
 // Номер последней версии на GitHub. Из игры мод только сверяет номер: менять файлы на диске
 // Panorama не умеет. Сам мод обновляет файл «Обновить мод.bat» в папке мода.
 var DH_UPDATE_URL = "https://raw.githubusercontent.com/Astaral-graf/dota2/main/Dota%20Helper%20HUD/version.txt";
@@ -34,7 +35,7 @@ var DH_DEFAULTS = {
   world: {                     // полоски над героями
     on: true, enemies: true, allies: true, self: false, tp: true, items: true, runes: true, size: 100,
     hpNum: true,               // число HP над полосками игры (обычный матч)
-    eulBig: true, eulPos: "hero",   // Eul и Wind Waker: крупно, неподвижно, над героем или по центру экрана
+    eulBig: true,   // Eul и Wind Waker: крупный таймер посередине смерча, не дёргается вместе с героем
     tpDest: true               // куда ты телепортируешься: метка на миникарте и на земле
   },
   fx: {
@@ -52,8 +53,7 @@ var DH_DEFAULTS = {
   hero: {
     lowHp: 30, ult: true, items: true, itemMinCd: 25, midas: true,
     tp: true, tpEvery: 60, skillPoints: true, death: true, lhGoal: 50,
-    killSound: "coins", deathSound: "stinger", respawnSound: "ready", respawnNote: false, soundVol: 100,
-    aura: "off", auraColor: "#00d1ff", auraRainbow: false, auraCount: 3, auraSize: 100, auraY: 0   // эффект вокруг своего героя
+    killSound: "coins", deathSound: "stinger", respawnSound: "ready", respawnNote: false
   },
   enemies: {
     lastSeen: true, counter: true, forget: 180, iconSize: 26, opacity: 70,
@@ -114,18 +114,19 @@ var DH = (function () {
     soft: "ui_team_select_pick_team", now: "General.PingAttack", click: "General.ButtonClick"
   };
   // Звуки убийства, смерти и возрождения: один список на все три случая, любой звук можно поставить куда угодно.
-  // [id, подпись, звук]. Звук — событие Dota для Game.EmitSound или "movie:имя" для своего звука.
-  // Свои звуки лежат в моде в files/panorama/videos/dota_helper/<имя>.webm: Minify кладёт папку files
-  // в VPK как есть. Panorama проигрывает свои файлы со звуком только как видео, поэтому это webm
-  // с картинкой 16x16, которую не видно (см. playMovie).
+  // [id, подпись, звуковое событие Dota для Game.EmitSound].
+  // Свои звуки («Свой:») лежат в моде в папке sounds (WAV). Новое звуковое событие мод добавить не может,
+  // поэтому script_after_decompile.py собирает каждый WAV под именем старого звука игры, который она
+  // больше нигде не играет (крафт предметов, старый экран versus), а здесь вызывается событие этого звука.
+  // Если звук не собрался, Minify пишет предупреждение, и событие играет исходный звук игры.
   var ALL_SOUNDS = [["off", "Выкл", ""],
-    ["old_god", "Свой: старый бог здесь", "movie:old_god"], ["subo", "Свой: субо кимпинтяо", "movie:subo"], ["eaolw", "Свой: звук 3", "movie:eaolw"],
+    ["old_god", "Свой: старый бог здесь", "ui.crafting_pulse"], ["subo", "Свой: субо кимпинтяо", "versus_screen.towers_callout"],
+    ["eaolw", "Свой: звук 3", "ui.crafting_mech"],
     ["coins", "Монеты", "General.Coins"], ["bounty", "Награда", "UI.Bounty.Claimed"], ["badge", "Значок", "ui.badge_levelup"],
     ["trophy", "Трофей", "ui.trophy_levelup"], ["fanfare", "Фанфары", "General.CompendiumLevelUp"],
     ["stinger", "Траурный аккорд", "ui.death_stinger"], ["warning", "Тревога", "ui.boss_warning"], ["no", "Отказ", "ui.ready_check.no"],
     ["ready", "Матч готов", "Stinger.MatchReady"], ["yes", "Готов", "ui.ready_check.yes"],
     ["returned", "Герой вернулся", "General.PingHeroReturned"], ["bell", "Звоночек", "General.CompendiumLevelUpMinor"]];
-  var MOVIE_DIR = "file://{resources}/videos/dota_helper/";
   var TRAILS = [["off", "Выкл"], ["comet", "Комета"], ["neon", "Неон"], ["ribbon", "Лента"], ["rainbow", "Радужная лента"],
     ["spring", "Пружинка"], ["ring", "Кольцо"], ["fairy", "Пыльца фей"], ["bubbles", "Пузыри"], ["snow", "Снег"], ["sparks", "Искры"]];
   // [имя для bind в консоли, подпись, имя клавиши Panorama]
@@ -537,39 +538,7 @@ var DH = (function () {
   function playChoice(id, force) {
     var name = choiceSound(id);
     if (!name || (!S.sound && !force)) return;
-    if (name.indexOf("movie:") === 0) { playMovie(name.substr(6)); return; }
     try { Game.EmitSound(name); } catch (e) { logErr("sound", e); }
-  }
-  // Свой звук: видео-панель 2x2 точки в углу, почти прозрачная. Не скрываем через collapse и не
-  // ставим прозрачность 0: скрытую панель Panorama может не проигрывать. Каждый раз новая панель,
-  // чтобы звуки не обрывали друг друга; старые удаляются, когда звук точно доиграл.
-  var MOV = { list: [], n: 0 };
-  function playMovie(file) {
-    var host = L.fx || root;
-    if (!host) return;
-    var now = wall();
-    MOV.list = MOV.list.filter(function (m) {
-      var ok = safe(function () { return m.p.IsValid(); }, true);
-      if (ok && m.until > now) return true;
-      if (ok) safe(function () { m.p.DeleteAsync(0); });
-      return false;
-    });
-    var url = MOVIE_DIR + file + ".webm";
-    var id = "DotaHelperSound" + (MOV.n++ % 8);
-    // свойства при создании, как у Valve; если эта версия Panorama так не умеет — без них, видео задаст SetMovie
-    var p = safe(function () {
-      return $.CreatePanel("MoviePanel", host, id, { src: url, controls: "none", autoplay: "off", repeat: "false", hittest: "false" });
-    }, null) || safe(function () { return $.CreatePanel("MoviePanel", host, id); }, null);
-    if (!p) { logErr("sound", "MoviePanel"); return; }
-    p.hittest = false;
-    apply(p, { width: "2px", height: "2px", opacity: "0.02", position: "0px 0px 0px" });
-    try {
-      if (has(p, "SetRepeat")) p.SetRepeat(false);
-      if (has(p, "SetMovie")) p.SetMovie(url);
-      if (has(p, "SetPlaybackVolume")) p.SetPlaybackVolume(clamp(S.hero.soundVol, 0, 100) / 100);
-      p.Play();
-    } catch (e) { logErr("sound", e); }
-    MOV.list.push({ p: p, until: now + 15 });
   }
 
   // Свой игрок и герой.
@@ -1310,6 +1279,8 @@ var DH = (function () {
       var t = lbl(r, "", { fontSize: "14px", fontWeight: "bold", horizontalAlign: "right", verticalAlign: "center" });
       L.miss.push({ row: r, img: img, name: n, zone: z, time: t });
     }
+    // обычный матч: кто на виду, мод узнаёт только по значкам героев, пока зажат Alt
+    L.mwHint = lbl(w.f, "", { fontSize: "11px", color: T.sub, margin: "0px 12px 7px 12px" });
   }
   function scaleImg(img) { safe(function () { img.SetScaling("stretch-to-fit-preserve-aspect"); }); }
 
@@ -2266,6 +2237,59 @@ var DH = (function () {
       mia: false, why: "", scr: null, scrAt: -99, sawClock: null };
   }
 
+  // ---- значки героев при зажатом Alt («поиск героев» Dota, настройка dota_show_hero_finder) ----
+  // Пока игрок держит Alt, игра сама показывает по краю экрана значки героев, которых не видно на
+  // экране (#HeroIndicators в HUD, класс enemy или ally). Значок бывает только у героя, которого игра
+  // видит, поэтому в обычном матче это единственный честный способ узнать, что враг на виду, и
+  // примерно где. Расстояние берём по удалённости значка от центра: настройки игры
+  // dota_hero_indicators_min_radius 0.6 .. max_radius 1 соответствуют 1000 .. 4000 от центра экрана.
+  var AF = { root: null, at: -99, alt: false, icons: [], read: 0 };
+  var AF_MIN = 0.6, AF_MAX = 1, AF_NEAR = 1000, AF_FAR = 4000;
+  function findIndicators() {
+    if (AF.root && safe(function () { return AF.root.IsValid(); }, false)) return AF.root;
+    AF.root = null;
+    var now = wall();
+    if (now - AF.at < 2) return null;
+    AF.at = now;
+    var top = topPanel();
+    AF.root = top ? safe(function () { return top.FindChildTraverse("HeroIndicators"); }, null) : null;
+    return AF.root;
+  }
+  function heroKey(name) { return String(name || "").toLowerCase().replace(/^npc_dota_hero_/, ""); }
+  function readIndicators() {
+    var out = [], root = findIndicators();
+    if (!root) return out;
+    var rw = root.actuallayoutwidth, rh = root.actuallayoutheight;
+    var pos = safe(function () { return root.GetPositionWithinWindow(); }, null);
+    if (!(rw > 0) || !(rh > 0) || !pos || !isFinite(pos.x)) return out;
+    var cx = pos.x + rw / 2, cy = pos.y + rh / 2;
+    kids(root).forEach(function (c) {
+      if (safe(function () { return c.visible; }, true) === false || hasCls(c, "Hidden")) return;
+      var w = c.actuallayoutwidth, h = c.actuallayoutheight, cp = safe(function () { return c.GetPositionWithinWindow(); }, null);
+      if (!(w > 0) || !(h > 0) || !cp || !isFinite(cp.x)) return;
+      if (parseFloat(safe(function () { return c.style.opacity; }, "") || "1") === 0) return;
+      var dx = (cp.x + w / 2 - cx) / (rw / 2), dy = (cp.y + h / 2 - cy) / (rh / 2);
+      out.push({ hero: heroKey(safe(function () { return c.heroname; }, "")), id: numOr(safe(function () { return c.heroid; }, -1), -1),
+        enemy: hasCls(c, "enemy"), ally: hasCls(c, "ally"), dx: dx, dy: dy, r: Math.sqrt(dx * dx + dy * dy) });
+    });
+    return out;
+  }
+  // примерная точка мира по значку: от центра экрана в сторону значка
+  function indicatorWorld(d, cam) {
+    if (!cam || !(d.r > 0)) return null;
+    var t = clamp((d.r - AF_MIN) / (AF_MAX - AF_MIN), 0, 1), dist = AF_NEAR + t * (AF_FAR - AF_NEAR);
+    return [cam[0] + d.dx / d.r * dist, cam[1] - d.dy / d.r * dist];
+  }
+  function enemyForIndicator(d) {
+    for (var i = 0; i < R.list.length; i++) {
+      var p = R.list[i];
+      if (p.team === M.team) continue;
+      if (d.hero && heroKey(p.unit) === d.hero) return p;
+      if (d.id > 0 && numOr(safe(function () { return Players.GetSelectedHeroID(p.pid); }, -1), -1) === d.id) return p;
+    }
+    return null;
+  }
+
   function trackEnemiesHud(clock) {
     var now = wall(), sw = safe(function () { return Game.GetScreenWidth(); }, 0) || 1920, sh = safe(function () { return Game.GetScreenHeight(); }, 0) || 1080;
     var live = {};
@@ -2307,11 +2331,40 @@ var DH = (function () {
       r.mia = false;
       var w = barGround(b);
       if (w) { r.lastSeenPos = [w[0], w[1]]; r.zone = zoneOf(w[0], w[1]); }
+      r.alt = null;
+    });
+    // зажат Alt: значки героев игры
+    var alt = !!safe(function () { return GameUI.IsAltDown(); }, false);
+    var icons = alt ? readIndicators() : [];
+    AF.alt = alt; AF.icons = icons;
+    if (icons.length) AF.read = now;
+    var cam = icons.length ? safe(function () { return GameUI.GetCameraLookAtPosition(); }, null) : null;
+    icons.forEach(function (d) {
+      if (!d.enemy) return;
+      var p = enemyForIndicator(d), r = p ? E["p" + p.pid] : null;
+      if (!r || r.dead || onScreen[r.key]) return;
+      onScreen[r.key] = true;
+      r.seen = true;
+      r.why = "значок при Alt";
+      r.sawClock = clock;
+      r.lastSeenClock = clock;
+      r.mia = false;
+      r.alt = { r: d.r, at: now };
+      var w = indicatorWorld(d, cam);
+      if (w) { r.lastSeenPos = w; r.zone = zoneOf(w[0], w[1]); }
     });
     for (var key in E) {
       var r = E[key];
       if (r.dead || onScreen[key]) { checkMia(r, clock); continue; }
-      if (r.seen) {
+      if (r.seen && r.alt) {
+        // значок пропал при зажатом Alt: если враг был не у края круга значков (не подошёл к экрану и не
+        // ушёл дальше 4000), он скрылся в тумане. Отпустил Alt — просто не знаем
+        r.seen = false;
+        var mid = r.alt.r > AF_MIN + 0.05 && r.alt.r < AF_MAX - 0.05;
+        if (alt && mid && now - CAM.jumpAt > 0.6) r.why = "ушёл в туман (Alt)";
+        else { r.why = alt ? "значок пропал" : "Alt отпущен"; r.lastSeenClock = null; }
+        r.alt = null;
+      } else if (r.seen) {
         r.seen = false;
         // полоска пропала посреди экрана — ушёл в туман; у края или после прыжка камеры — просто не на экране
         var inner = r.scr && r.scr[0] > sw * 0.08 && r.scr[0] < sw * 0.92 && r.scr[1] > sh * 0.08 && r.scr[1] < sh * 0.92;
@@ -2354,7 +2407,12 @@ var DH = (function () {
       "полоски над героями: " + (HB.root ? "панель найдена · всего " + HB.all + " · видно " + HB.bars.length + " (врагов " +
         HB.bars.filter(function (b) { return b.enemy; }).length + ")" + barNames() :
         "панель не найдена (просмотрено " + HB.scanned + " панелей" + (HB.q ? ", ищу" : "") + ")") +
-        " · камера " + xy(cam) + " · центр экрана → " + xy(mid)
+        " · камера " + xy(cam) + " · центр экрана → " + xy(mid),
+      "значки при Alt: " + (findIndicators() ? "панель есть" : "панели нет") + " · Alt " + (AF.alt ? "зажат" : "не зажат") +
+        " · значков " + AF.icons.length + " (врагов " + AF.icons.filter(function (d) { return d.enemy; }).length + ")" +
+        (AF.icons.length ? " · " + AF.icons.slice(0, 5).map(function (d) {
+          return (d.enemy ? "враг " : d.ally ? "союзник " : "") + (d.hero || ("id " + d.id)) + " r" + d.r.toFixed(2);
+        }).join(", ") : "")
     ];
   }
 
@@ -2388,8 +2446,10 @@ var DH = (function () {
     modifier_rune_regen: ["Регенерация", "#69f0ae", "runes"],
     modifier_rune_shield: ["Щит", "#ffd740", "runes"]
   };
-  var WB = { list: [], pool: [], shown: 0, frozen: {} };
+  var WB = { list: [], pool: [], shown: 0, frozen: {}, ground: {}, eul: [] };
   var WB_W = 116;
+  // Середина смерча Eul над землёй, в единицах мира: вихрь идёт от земли до поднятого героя
+  var EUL_MID = 170, EUL_W = 120;
 
   function scanWorld(clock) {
     WB.list = [];
@@ -2403,7 +2463,7 @@ var DH = (function () {
         else if (enemy ? (!S.world.enemies || M.spectator) : !S.world.allies) return;
         if (enemy) { var r = E[e]; if (!r || !r.seen) return; }   // враг в тумане или ещё не проверен
         else if (e !== me && safe(function () { return Entities.IsIllusion(e); }, false)) return;
-        var n = Math.min(64, safe(function () { return Entities.GetNumBuffs(e); }, 0) || 0), k = 0;
+        var n = Math.min(64, safe(function () { return Entities.GetNumBuffs(e); }, 0) || 0), k = 0, cyc = false;
         for (var i = 0; i < n; i++) {
           var b = Entities.GetBuff(e, i);
           if (b === undefined || b === null || b < 0) continue;
@@ -2413,9 +2473,16 @@ var DH = (function () {
           if (mod === "modifier_teleporting" && e === me && TPD.active && TPD.dest) continue;
           var dur = Buffs.GetDuration(e, b), rem = Buffs.GetRemainingTime(e, b);
           if (!(dur > 0) || !(rem > 0)) continue;
-          var big = S.world.eulBig && (mod === "modifier_eul_cyclone" || mod === "modifier_wind_waker");
+          var isCyc = mod === "modifier_eul_cyclone" || mod === "modifier_wind_waker", big = S.world.eulBig && isCyc;
+          if (isCyc) cyc = true;
+          var g = WB.ground[e];
           WB.list.push({ ent: e, idx: big ? 0 : k++, name: def[0], color: def[1], dur: dur, rem: rem, at: now, enemy: enemy,
-            freeze: big, fkey: e + ":" + mod, hero: big ? heroDisplayName(safe(function () { return Entities.GetUnitName(e); }, "")) : "" });
+            freeze: big, fkey: e + ":" + mod, gz: g && now - g.at < 3 ? g.z : null });
+        }
+        // высота земли под героем, пока его не подняло: от неё считаем середину смерча
+        if (!cyc) {
+          var o = safe(function () { return Entities.GetAbsOrigin(e); }, null);
+          if (o) WB.ground[e] = { z: o[2], at: now };
         }
       } catch (err) { logErr("полоски", err); }
     });
@@ -2439,48 +2506,51 @@ var DH = (function () {
   }
 
   function worldStep(now) {
-    var used = 0, keep = {}, nScr = 0;
+    var used = 0, keep = {}, eu = 0;
     if (S.world.on && WB.list.length && M.clock !== null && L.world) {
       var k = clamp(S.world.size, 40, 200) / 100, w = WB_W * k, rs = rootSize();
       WB.list.forEach(function (b) {
         var rem = b.rem - (now - b.at);
         if (rem <= 0 || !isEnt(b.ent)) return;
-        var kk = k, x, y, fz = b.freeze ? WB.frozen[b.fkey] : null;
         if (b.freeze) {
-          // Eul и Wind Waker: герой крутится в воздухе, поэтому полоска встаёт один раз и больше не двигается,
-          // крупнее обычной, по центру над героем (или по центру экрана)
-          kk = k * 1.45;
+          // Eul и Wind Waker: таймер посередине самого смерча. Точка мира запоминается один раз (там, где
+          // героя подняло, на половине высоты вихря), поэтому таймер не дёргается вместе с крутящимся
+          // героем, а при движении камеры остаётся на смерче.
+          var fz = WB.frozen[b.fkey];
           keep[b.fkey] = true;
-          if (S.world.eulPos === "screen") {
-            x = rs[0] / 2 - WB_W * kk / 2;
-            y = rs[1] * 0.26 + (nScr++) * 34 * kk;
-          } else {
-            if (!fz) {
-              var p0 = safe(function () { return Entities.GetAbsOrigin(b.ent); }, null);
-              var off0 = safe(function () { return Entities.GetHealthBarOffset(b.ent); }, 0) || 200;
-              var l0 = p0 ? worldToLocal(p0[0], p0[1], p0[2] + off0) : null;
-              if (!l0) return;
-              fz = WB.frozen[b.fkey] = { x: l0[0], y: l0[1] };
-            }
-            x = fz.x - WB_W * kk / 2;
-            y = fz.y - 62 * kk;
+          if (!fz) {
+            var p0 = safe(function () { return Entities.GetAbsOrigin(b.ent); }, null);
+            if (!p0) return;
+            fz = WB.frozen[b.fkey] = { wx: p0[0], wy: p0[1], wz: (b.gz !== null ? b.gz : p0[2]) + EUL_MID };
           }
-        } else {
-          var p = safe(function () { return Entities.GetAbsOrigin(b.ent); }, null);
-          if (!p) return;
-          var z = p[2] + (safe(function () { return Entities.GetHealthBarOffset(b.ent); }, 0) || 200);
-          var loc = worldToLocal(p[0], p[1], z);
-          if (!loc) return;
-          x = loc[0] - w / 2;
-          y = loc[1] - (44 + b.idx * 24) * k;
+          var c = worldToLocal(fz.wx, fz.wy, fz.wz);
+          if (!c || c[0] < -60 || c[0] > rs[0] + 60 || c[1] < -60 || c[1] > rs[1] + 60) return;
+          var ek = k * 1.3, ep = euPanel(eu++);
+          ep.on = true;
+          ss(ep.o, "position", (c[0] - EUL_W * ek / 2).toFixed(1) + "px " + (c[1] - 30 * ek).toFixed(1) + "px 0px");
+          ss(ep.o, "opacity", "1");
+          ss(ep.inner, "uiScale", Math.round(ek * 100) + "%");
+          txt(ep.name, b.name);
+          txt(ep.secs, rem < 10 ? rem.toFixed(1) : String(Math.ceil(rem)));
+          ss(ep.name, "color", b.enemy ? "#ffb3ad" : "#ffffff");
+          ss(ep.fill, "width", (clamp(rem / b.dur, 0, 1) * 100).toFixed(1) + "%");
+          ss(ep.fill, "backgroundColor", b.color);
+          ss(ep.fill, "boxShadow", b.color + " 0px 0px 6px 0px");
+          return;
         }
+        var p = safe(function () { return Entities.GetAbsOrigin(b.ent); }, null);
+        if (!p) return;
+        var z = p[2] + (safe(function () { return Entities.GetHealthBarOffset(b.ent); }, 0) || 200);
+        var loc = worldToLocal(p[0], p[1], z);
+        if (!loc) return;
+        var kk = k, x = loc[0] - w / 2, y = loc[1] - (44 + b.idx * 24) * k;
         if (x < -WB_W * kk || x > rs[0] || y < -30 || y > rs[1]) return;
         var q = wbPanel(used++);
         q.on = true;
         ss(q.o, "position", x.toFixed(1) + "px " + y.toFixed(1) + "px 0px");
         ss(q.o, "opacity", "1");
         ss(q.inner, "uiScale", Math.round(kk * 100) + "%");
-        txt(q.name, b.freeze && S.world.eulPos === "screen" && b.hero ? b.name + " · " + b.hero : b.name);
+        txt(q.name, b.name);
         txt(q.secs, rem < 10 ? rem.toFixed(1) : String(Math.ceil(rem)));
         ss(q.name, "color", b.enemy ? "#ffb3ad" : "#ffffff");
         ss(q.fill, "width", (clamp(rem / b.dur, 0, 1) * 100).toFixed(1) + "%");
@@ -2489,8 +2559,29 @@ var DH = (function () {
       });
     }
     for (var i = used; i < WB.pool.length; i++) if (WB.pool[i].on) { WB.pool[i].on = false; ss(WB.pool[i].o, "opacity", "0"); }
+    for (var j = eu; j < WB.eul.length; j++) if (WB.eul[j].on) { WB.eul[j].on = false; ss(WB.eul[j].o, "opacity", "0"); }
     for (var f in WB.frozen) if (!keep[f]) delete WB.frozen[f];
     WB.shown = used;
+    WB.eulShown = eu;
+  }
+
+  // Таймер Eul: подпись, крупные секунды по центру и полоска под ними
+  function euPanel(i) {
+    while (WB.eul.length <= i) {
+      var o = mk("Panel", L.world, "", { width: "fit-children", height: "fit-children", opacity: "0" });
+      var inner = mk("Panel", o, "", { width: EUL_W + "px", flowChildren: "down", padding: "3px 6px 5px 6px",
+        backgroundColor: "#0b0e14a0", borderRadius: "6px", border: "1px solid #ffffff30" });
+      var sh = "0px 0px 3px 3.0 #000000";
+      var name = lbl(inner, "", { fontSize: "12px", fontWeight: "bold", color: "#ffffff", textShadow: sh,
+        horizontalAlign: "center", textAlign: "center" });
+      var secs = lbl(inner, "", { fontSize: "26px", fontWeight: "black", color: "#ffffff", textShadow: sh,
+        horizontalAlign: "center", textAlign: "center", marginTop: "-2px" });
+      var track = mk("Panel", inner, "", { width: "100%", height: "7px", backgroundColor: "#000000c0", borderRadius: "3px",
+        border: "1px solid #000000", marginTop: "1px" });
+      var fill = mk("Panel", track, "", { width: "100%", height: "100%", borderRadius: "2px" });
+      WB.eul.push({ o: o, inner: inner, name: name, secs: secs, fill: fill, on: false });
+    }
+    return WB.eul[i];
   }
 
   // Число HP над полосками игры (обычный матч, если полоски — панели Panorama). Позицию
@@ -2523,7 +2614,7 @@ var DH = (function () {
     HBN.shown = used;
   }
 
-  // ---------------- метки над героями: «Добей», рамки отладки, свой ТП, эффект вокруг героя ----------------
+  // ---------------- метки над героями: «Добей», рамки отладки, свой ТП, таймер Eul ----------------
   // Позиции берём каждый кадр: в кастомках из Entities (Game.WorldToScreenX/Y), в обычном матче —
   // из полосок здоровья игры (если игра рисует их панелями, см. «Главная → Проверка API»).
   function px1080(v) { return v * rootSize()[1] / 1080; }
@@ -2821,73 +2912,6 @@ var DH = (function () {
     ss(q.o, "opacity", "1");
   }
 
-  // ---- эффект вокруг своего героя ----
-  // Сферы на орбите, нимб над головой, кольцо у ног, светлячки. Идеи: эффекты «на голову» из Dota
-  // (liquipedia.net/dota2/Head_Effects) и орбиты/свечение из CSS-примеров. Рисуется панелями поверх
-  // мира, поэтому сферы «за» героем просто тусклее и меньше.
-  var AURAS = [["off", "Выкл"], ["orbs", "Сферы на орбите"], ["halo", "Нимб"], ["ring", "Кольцо у ног"], ["fireflies", "Светлячки"]];
-  var AU = { dots: [], ff: [], shown: 0 };
-  function auDot(i) {
-    while (AU.dots.length <= i) AU.dots.push(mk("Panel", L.world, "", { opacity: "0" }));
-    return AU.dots[i];
-  }
-  function auraColor(now, i, n) { return S.hero.auraRainbow ? hsl(now * 90 + i * 360 / Math.max(1, n), 1, 0.62) : S.hero.auraColor; }
-  function auraStep(now, dt, heroes) {
-    var used = 0, mode = S.hero.aura;
-    var me = null;
-    if (mode !== "off" && L.world && M.clock !== null && !M.spectator) heroes.forEach(function (h) { if (h.local) me = h; });
-    if (me) {
-      var k = clamp(S.hero.auraSize, 40, 200) / 100, u = px1080(1), yoff = S.hero.auraY * u;
-      var cx = me.feet[0], feetY = me.feet[1] + yoff, headY = me.head[1] + yoff, midY = (feetY + headY) / 2;
-      var i, a, d, x, y;
-      if (mode === "orbs") {
-        var n = clamp(Math.round(S.hero.auraCount), 1, 6), r = 58 * u * k, t = now * 2.2;
-        for (i = 0; i < n; i++) {
-          for (var j = 0; j < 5; j++) {                       // сфера и хвост из 4 точек
-            a = t + i * Math.PI * 2 / n - j * 0.16;
-            d = Math.sin(a);                                  // +1 — перед героем, −1 — за ним
-            x = cx + r * Math.cos(a);
-            y = midY + r * 0.36 * d + Math.sin(now * 3 + i) * 4 * u;
-            var sz = (j ? 9 - j * 1.5 : 13) * u * k * (0.75 + 0.25 * (d + 1) / 2);
-            dot(auDot(used++), x, y, Math.max(1.5, sz), auraColor(now, i, n), (j ? 0.5 - j * 0.1 : 1) * (0.45 + 0.55 * (d + 1) / 2), j ? 0.6 : 1.4);
-          }
-        }
-      } else if (mode === "halo") {
-        var hr = 22 * u * k, hy = headY - 14 * u * k;
-        for (i = 0; i < 16; i++) {
-          a = now * 1.2 + i * Math.PI * 2 / 16;
-          d = Math.sin(a);
-          var tw = 0.6 + 0.4 * Math.sin(now * 5 + i * 1.7);
-          dot(auDot(used++), cx + hr * Math.cos(a), hy + hr * 0.3 * d, 4.5 * u * k, auraColor(now, i, 16), tw * (0.55 + 0.45 * (d + 1) / 2), 1.2);
-        }
-      } else if (mode === "ring") {
-        var rr2 = 62 * u * k;
-        for (i = 0; i < 28; i++) {
-          a = -now * 0.8 + i * Math.PI * 2 / 28;
-          var big = i % 7 === 0;
-          dot(auDot(used++), cx + rr2 * Math.cos(a), feetY + rr2 * 0.34 * Math.sin(a), (big ? 7 : 3.5) * u * k,
-            auraColor(now, i, 28), big ? 0.95 : 0.55, big ? 1.4 : 0.8);
-        }
-      } else if (mode === "fireflies") {
-        while (AU.ff.length < 14) AU.ff.push({ life: -1 });
-        AU.ff.forEach(function (f, fi) {
-          f.life -= dt;
-          if (f.life <= 0) {
-            f.max = f.life = 1.6 + Math.random() * 1.6;
-            f.ox = (Math.random() * 2 - 1) * 50; f.oy = Math.random() * 30; f.ph = Math.random() * 6.3; f.sp = 25 + Math.random() * 30;
-          }
-          var age = f.max - f.life, al = Math.sin(Math.PI * clamp(age / f.max, 0, 1));
-          var fx = cx + (f.ox + Math.sin(now * 2 + f.ph) * 10) * u * k;
-          var fy = feetY - (f.oy + age * f.sp) * u * k;
-          dot(auDot(used++), fx, fy, 4.5 * u * k, auraColor(now, fi, 14), al * (0.6 + 0.4 * Math.sin(now * 9 + f.ph)), 1.6);
-        });
-      }
-    }
-    for (var q = used; q < AU.dots.length; q++) if (AU.dots[q].dhOn !== false) { AU.dots[q].dhOn = false; ss(AU.dots[q], "opacity", "0"); }
-    for (var q2 = 0; q2 < used; q2++) AU.dots[q2].dhOn = true;
-    AU.shown = used;
-  }
-
   // ---------------- миникарта ----------------
   function updateGeometry() {
     var pos = safe(function () { return root.GetPositionWithinWindow(); }, null);
@@ -3116,6 +3140,9 @@ var DH = (function () {
     if (demo) rows = SAMPLE_MISS.map(function (s) { return { name: s[0], sub: s[1], time: s[2], color: s[3], icon: "", dead: false }; });
     var dead = rows.filter(function (o) { return o.dead; }).length;
     ss(L.mwClose, "visibility", edit.on ? "collapse" : "visible");
+    var hint = !demo && !M.entMode && !HB.root ? (AF.alt ? "Alt зажат: видно, кто из врагов на виду" : "Кто на виду и кто ушёл в туман: держи Alt") : "";
+    txt(L.mwHint, hint);
+    ss(L.mwHint, "visibility", hint ? "visible" : "collapse");
     txt(L.mw.right, dead ? "мертвы " + dead : String(rows.length));
     ss(L.mw.right, "color", dead ? T.green : acc());
     for (var j = 0; j < L.miss.length; j++) {
@@ -3494,11 +3521,10 @@ var DH = (function () {
     try { worldStep(now); } catch (e) { logErr("полоски", e); }
     try { hpNumStep(); } catch (e) { logErr("числа HP", e); }
     try {
-      var need = (S.enemies.lethal || S.enemies.debugBars || S.hero.aura !== "off") && M.clock !== null;
+      var need = (S.enemies.lethal || S.enemies.debugBars) && M.clock !== null;
       var heroes = need ? heroesOnScreen() : [];
       lethalStep(now, heroes);
       debugBarsStep(heroes);
-      auraStep(now, dt, heroes);
     } catch (e) { logErr("метки над героями", e); }
     try { tpStep(now); } catch (e) { logErr("ТП", e); }
   }
@@ -4270,7 +4296,7 @@ var DH = (function () {
         return pr.v[i] || "";
       };
     }
-    for (var i = 0; i < 10; i++) liveText(api, prLine(i));
+    for (var i = 0; i < 11; i++) liveText(api, prLine(i));
 
     presetGroup(b);
     var s2 = group(b, "Состояние мода");
@@ -4367,10 +4393,10 @@ var DH = (function () {
     sw(t, "Руны", "world.runes", "Двойной урон, скорость, невидимость, волшебство, регенерация, щит");
     sw(t, "Число HP над полосками", "world.hpNum", "Обычный матч: число здоровья над полосками игры (если игра рисует их панелями)");
     var eu = group(b, "Eul и телепорт");
-    sw(eu, "Eul крупно и неподвижно", "world.eulBig", "Eul и Wind Waker: полоска крупнее и не дёргается вместе с крутящимся героем");
-    cb(eu, "Где показывать Eul", "world.eulPos", [["hero", "Над героем"], ["screen", "По центру экрана"]], "Над местом, где героя подняло, или по центру экрана с именем героя");
+    sw(eu, "Таймер Eul на смерче", "world.eulBig", "Eul и Wind Waker: крупный таймер посередине самого смерча, не дёргается вместе с крутящимся героем. Выключено — обычная полоска над героем");
     sw(eu, "Куда ты телепортируешься", "world.tpDest", "Твой ТП: на миникарте и на земле в точке телепорта — кольцо и секунды до телепорта");
-    para(eu, "Место ТП мод запоминает по твоему клику (на карте или на земле), а при быстром применении — по курсору. Работает и в обычном матче. Куда телепортируется враг, игра моду не сообщает: его ТП игра сама показывает значком на миникарте.");
+    para(eu, "Место ТП мод запоминает по твоему клику (на карте или на земле), а при быстром применении — по курсору. Работает и в обычном матче.");
+    para(eu, "Куда телепортируется враг, игра моду не сообщает ни в каком режиме: место вражеского ТП знает только сама игра и показывает его своим значком на миникарте и свечением на земле. Таймер ТП врага мод показывает над самим врагом, где игра даёт данные юнитов.");
     var n = group(b, "Сейчас");
     kv(n, "Твой ТП", function () { return TPD.active ? (TPD.dest ? TPD.rem.toFixed(1) + " с, место: " + TPD.how + " (" + (TPD.dest[3] || "") + ")" : "идёт, место не известно") : "нет"; });
     kv(n, "Данные юнитов", function () { return M.entMode ? "есть (таймеры эффектов работают)" : "игра не даёт (обычный матч)"; });
@@ -4385,7 +4411,9 @@ var DH = (function () {
     cb(m, "Кого показывать", "enemies.listMode", [["all", "Всех врагов"], ["missing", "Мёртвых и пропавших"]], "Все пятеро или только мёртвые и ушедшие в туман");
     var g = group(a, "Последнее место", { path: "enemies.lastSeen" });
     para(g, "Когда враг уходит в туман, на миникарте остаётся его серая иконка и секундомер. Это только то, что ты уже видел.");
-    para(g, "В обычном матче игра не даёт моду координаты героев. Место берётся с полоски здоровья врага на твоём экране, и только если игра рисует эти полоски панелями (это видно в «Главная → Проверка API»).");
+    para(g, "В обычном матче игра не говорит моду, видно ли врага, и не даёт координаты героев (это могут только читы, которые лезут в память игры). Мод узнаёт это только из того, что игра показывает тебе на экране:");
+    para(g, "• Зажми Alt. Игра показывает по краю экрана значки героев, которых видно (настройка Dota «поиск героев»). Пока Alt зажат, мод видит, кто из врагов на виду и примерно где, и замечает, когда значок пропал — враг ушёл в туман. Тогда на миникарте остаётся его иконка.");
+    para(g, "• Полоски здоровья над героями — только если игра рисует их панелями. Обычно она рисует их сама, и мод их не видит (это видно в «Главная → Проверка API»).");
     sw(g, "Секундомер под иконкой", "enemies.counter", "Сколько секунд назад видели врага");
     sl(g, "Убирать иконку через", "enemies.forget", 30, 900, 30, fmt, "После этого место уже неактуально");
     sl(g, "Размер иконки", "enemies.iconSize", 14, 48, 2, px, "Размер иконки героя на миникарте");
@@ -4418,8 +4446,8 @@ var DH = (function () {
     var d = group(b, "Отладка");
     sw(d, "Причина под иконкой", "enemies.debug", "Показывает, как скрипт понимает видимость врага");
     sw(d, "Рамки вокруг полосок", "enemies.debugBars", "Обычный матч: рамка вокруг каждой полоски здоровья, которую видит мод, и чья она. Красная — враг узнан, жёлтая — враг не узнан, голубая — союзник, зелёная — ты");
-    para(d, "Если враг ушёл в туман, а иконки на миникарте нет: включи рамки и сделай скриншот, когда враг на экране, и ещё один «Главная → Проверка API».");
-    kv(d, "Источник", function () { return M.entMode ? "Entities" : "список игроков и полоски на экране"; });
+    para(d, "Если враг ушёл в туман при зажатом Alt, а иконки на миникарте нет: сделай скриншот «Главная → Проверка API», держа Alt, когда сбоку экрана есть значок врага.");
+    kv(d, "Источник", function () { return M.entMode ? "Entities" : "список игроков, полоски на экране и значки при Alt"; });
     kv(d, "Отслеживается", function () {
       var n = 0, seen = 0, dead = 0;
       for (var x in E) { n++; if (E[x].seen) seen++; if (E[x].dead) dead++; }
@@ -4439,20 +4467,11 @@ var DH = (function () {
     sl(r, "Напоминать раз в", "hero.tpEvery", 15, 600, 15, sec, "Как часто повторять напоминание о ТП");
     sw(r, "Очко навыка не вложено", "hero.skillPoints", "Если свободное очко висит дольше 12 секунд");
     sw(r, "Карточка при смерти", "hero.death", "Время возрождения и есть ли байбек");
-    var au = group(a, "Эффект вокруг героя");
-    para(au, "Красивое оформление твоего героя, видно только тебе. Позиция берётся с твоей полоски здоровья, поэтому в обычном матче эффект есть, только если игра рисует полоски панелями.");
-    cb(au, "Вид", "hero.aura", AURAS, "Сферы кружат вокруг героя, нимб над головой, кольцо у ног или светлячки");
-    colr(au, "Цвет", "hero.auraColor", "Цвет эффекта");
-    sw(au, "Радуга", "hero.auraRainbow", "Цвет плавно переливается");
-    sl(au, "Сфер", "hero.auraCount", 1, 6, 1, String, "Сколько сфер на орбите");
-    sl(au, "Размер", "hero.auraSize", 50, 180, 5, pct, "Размер эффекта");
-    sl(au, "Выше или ниже", "hero.auraY", -80, 80, 5, function (v) { return (v > 0 ? "+" : "") + v + " px"; }, "Сдвиг по высоте, если эффект не совпадает с героем. Плюс — ниже");
     var z = group(b, "Звуки");
-    para(z, "Звук при твоём убийстве, смерти и возрождении. В каждом списке все звуки; «Свой:» — звуки, которые лежат в моде. Кнопки внизу проигрывают выбранный звук. Общий выключатель звуков — во вкладке «Оповещения».");
+    para(z, "Звук при твоём убийстве, смерти и возрождении. В каждом списке все звуки; «Свой:» — твои звуки из мода, их громкость — громкость звуков игры. Кнопки внизу проигрывают выбранный звук. Общий выключатель звуков — во вкладке «Оповещения».");
     sndCb(z, "Убийство", "hero.killSound", "Звук, когда ты убил героя. Выбранный звук сразу проигрывается");
     sndCb(z, "Смерть", "hero.deathSound", "Звук, когда ты погиб");
     sndCb(z, "Возрождение", "hero.respawnSound", "Звук, когда ты снова в игре (и после байбека)");
-    sl(z, "Громкость своих звуков", "hero.soundVol", 10, 100, 10, function (v) { return v + "%"; }, "Только для звуков «Свой:». Звуки игры идут по громкости игры");
     sw(z, "Карточка «Ты возродился»", "hero.respawnNote", "Короткое оповещение при возрождении");
     bt(z, [["Убийство", function () { playChoice(S.hero.killSound, true); }, "ghost", "DotaHelperSndKill"],
       ["Смерть", function () { playChoice(S.hero.deathSound, true); }, "ghost", "DotaHelperSndDeath"],
@@ -4919,10 +4938,10 @@ var DH = (function () {
     _code: function () { return code; }, _codeSynced: function () { return codeSynced(); }, _storeText: function () { return storeText(); },
     _passive: function () { return PG; }, _heroSrc: function () { return heroSrc; }, _lpSrc: function () { return lpSrc; },
     _myHero: function () { heroCache.tick = -1; return myHero(); }, _dumpDiag: dumpDiag, _modeText: function () { return modeText(); },
-    _roster: function () { return R; }, _hb: function () { return HB; }, _hero: function () { return H; },
+    _roster: function () { return R; }, _hb: function () { return HB; }, _af: function () { return AF; }, _hero: function () { return H; },
     _probe: function () { return probe().concat(screenProbe()); }, _enemyRows: function () { return enemyRows(M.clock); },
     _hpNums: function () { return HBN; }, _onKill: onKill, _myPos: function () { return myPos(); },
-    _lethal: function () { return LET; }, _aura: function () { return AU; }, _tpd: function () { return TPD; },
+    _lethal: function () { return LET; }, _tpd: function () { return TPD; },
     _dbg: function () { return DBG; }, _wb: function () { return WB; }
   };
 })();

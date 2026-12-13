@@ -42,9 +42,15 @@ HUD_XML = """<root>
 
 FAKE_CORE = {
     "__init__.py": "",
-    "base.py": 'build_dir = "vpk_build"\n',
+    "base.py": (
+        "import os\n"
+        'build_dir = "vpk_build"\n'
+        "is_win = True\n"
+        "log_rescomp = os.path.join(os.getcwd(), 'logs', 'resourcecompiler.txt')\n"
+    ),
     "constants.py": (
         "import os\n"
+        "dota_resource_compiler_path = os.path.join(os.getcwd(), 'config', 'rescomproot', 'game', 'bin', 'win64', 'resourcecompiler.exe')\n"
         "minify_dota_compile_input_path = os.path.join(os.getcwd(), 'config', 'rescomproot', 'content', 'dota_addons', 'minify')\n"
         "minify_dota_compile_output_path = os.path.join(os.getcwd(), 'config', 'rescomproot', 'game', 'dota_addons', 'minify')\n"
     ),
@@ -55,6 +61,27 @@ FAKE_CORE = {
         "    lines.append(text.format(*args) if args else text)\n"
     ),
 }
+
+# Подставной resourcecompiler: собирает content/.../x.wav в game/.../x.vsnd_c.
+# Если путь содержит текст из DH_FAKE_FAIL, падает, как настоящий на плохом файле.
+FAKE_COMPILER = """#!/usr/bin/env python3
+import os, sys
+path = sys.argv[sys.argv.index("-i") + 1]
+fail = os.environ.get("DH_FAKE_FAIL")
+if fail and fail in path:
+    print("Can't compile %s, not a valid .wav file" % path)
+    sys.exit(1)
+with open(path, "rb") as f:
+    head = f.read(12)
+if head[:4] != b"RIFF" or head[8:12] != b"WAVE":
+    sys.exit(2)
+sep = os.sep
+out = path.replace(sep + "content" + sep, sep + "game" + sep)[:-4] + ".vsnd_c"
+os.makedirs(os.path.dirname(out), exist_ok=True)
+with open(out, "wb") as f:
+    f.write(b"VSND" + head)
+print("1 compiled, 0 failed")
+"""
 
 failures = []
 
@@ -89,6 +116,7 @@ def main():
         os.makedirs(mod_dir)
         for name in ("script_after_decompile.py", "script_after_recompile.py"):
             shutil.copy(os.path.join(MOD, name), mod_dir)
+        shutil.copytree(os.path.join(MOD, "sounds"), os.path.join(mod_dir, "sounds"))
 
         hud = os.path.join(minify, "vpk_build", "panorama", "layout", "hud", "hud_reborn.xml")
         os.makedirs(os.path.dirname(hud))
@@ -107,6 +135,12 @@ def main():
         other = os.path.join(out, "panorama", "videos", "background.webm")
         with open(other, "wb") as file:
             file.write(b"user background")
+
+        compiler = os.path.join(root, "game", "bin", "win64", "resourcecompiler.exe")
+        os.makedirs(os.path.dirname(compiler))
+        with open(compiler, "w", encoding="utf-8") as file:
+            file.write(FAKE_COMPILER)
+        os.chmod(compiler, 0o755)
 
         os.chdir(tmp)
         dec = run_script(minify, "script_after_decompile.py")
@@ -130,7 +164,49 @@ def main():
 
         from core import log, output  # noqa: E402  (поддельный core из временной папки)
         check(any("2 видео" in line for line in output.lines), "Minify пишет, сколько заглушек: %s" % output.lines)
-        check(log.warnings == [], "без предупреждений")
+        check(log.warnings == [], "без предупреждений: %s" % log.warnings)
+
+        # Свои звуки: собраны под именами старых звуков игры, исходники из сборки убраны
+        content = os.path.join(root, "content", "dota_addons", "minify")
+        for target in dec.SOUNDS:
+            vsnd = os.path.join(out, *target[1].split("/")) + ".vsnd_c"
+            check(os.path.isfile(vsnd), "звук %s собран в %s" % (target[0], target[1]))
+        left = [f for _r, _d, fs in os.walk(content) for f in fs if f.endswith(".wav")]
+        check(left == [], "WAV не остаются в папке общей компиляции: %s" % left)
+        check(any("свои звуки собраны: 3 из 3" in line for line in output.lines), "Minify пишет про звуки: %s" % output.lines)
+        check(os.path.isfile(os.path.join(minify, "logs", "dota_helper_sounds.txt")), "лог сборки звуков рядом с логом компилятора")
+        for name, _target in dec.SOUNDS:
+            with open(os.path.join(MOD, "sounds", name), "rb") as file:
+                head = file.read(44)
+            check(head[:4] == b"RIFF" and head[8:16] == b"WAVEfmt " and head[20:22] == b"\x01\x00",
+                  "%s: обычный WAV PCM" % name)
+        js = open(os.path.join(MOD, "files_uncompiled", "panorama", "scripts", "dota_helper.js"), encoding="utf-8").read()
+        for event in ("ui.crafting_pulse", "versus_screen.towers_callout", "ui.crafting_mech"):
+            check('"%s"' % event in js, "мод вызывает событие %s" % event)
+
+        # Один звук не собрался: он пропущен, остальные на месте, патч не падает
+        os.environ["DH_FAKE_FAIL"] = "mech_open"
+        output.lines.clear()
+        run_script(minify, "script_after_decompile.py")
+        del os.environ["DH_FAKE_FAIL"]
+        check(not os.path.exists(os.path.join(out, "sounds", "ui", "crafting", "mech_open.vsnd_c")),
+              "несобранный звук не попадает в VPK")
+        check(os.path.isfile(os.path.join(out, "sounds", "ui", "crafting", "crafting_pulse.vsnd_c")),
+              "остальные звуки собраны")
+        check(any("2 из 3" in line for line in output.lines), "Minify пишет 2 из 3: %s" % output.lines)
+        check(len(log.warnings) == 1 and "eaolw.wav" in log.warnings[0], "предупреждение называет звук: %s" % log.warnings)
+        left = [f for _r, _d, fs in os.walk(content) for f in fs if f.endswith(".wav")]
+        check(left == [], "после сбоя WAV тоже убраны: %s" % left)
+        log.warnings.clear()
+
+        # Нет компилятора: звуки пропущены с предупреждением
+        os.rename(compiler, compiler + ".off")
+        run_script(minify, "script_after_decompile.py")
+        os.rename(compiler + ".off", compiler)
+        check(len(log.warnings) == 1 and "old_god.wav" in log.warnings[0], "без компилятора только предупреждение")
+        check(not os.path.exists(os.path.join(out, "sounds", "ui", "crafting", "crafting_pulse.vsnd_c")),
+              "без компилятора старый собранный звук не остаётся")
+        log.warnings.clear()
 
         rec = run_script(minify, "script_after_recompile.py")
         check(rec.STANDIN_SIZE == len(dec.STANDIN), "размер заглушки совпадает в обоих скриптах")
@@ -143,7 +219,8 @@ def main():
         os.remove(hud)
         output.lines.clear()
         run_script(minify, "script_after_decompile.py")
-        check(not os.path.exists(deaths) and output.lines == [], "без hud_reborn.xml заглушек нет")
+        check(not os.path.exists(deaths) and not [line for line in output.lines if "видео" in line],
+              "без hud_reborn.xml заглушек нет")
 
         # Сломанная папка сборки не роняет патч
         constants_backup = sys.modules["core.constants"].minify_dota_compile_output_path
